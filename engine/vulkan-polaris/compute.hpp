@@ -1,0 +1,45 @@
+#pragma once
+
+#include "runtime.hpp"
+#include "ggml.h"
+
+#include <cstdint>
+#include <span>
+#include <memory>
+
+namespace strata::vulkan {
+
+// Persistent, fixed-shape compute session.
+// One weight upload, multiple synchronous executions.
+class Compute {
+public:
+    Compute();
+    ~Compute();
+
+    Compute(const Compute&) = delete;
+    Compute& operator=(const Compute&) = delete;
+
+    bool initialize(
+        ggml_type type,
+        int64_t cols,
+        int64_t rows,
+        int64_t experts,
+        int64_t used,
+        int64_t tokens,
+        std::span<const uint8_t> weights);
+
+    bool execute(
+        std::span<const float> input,
+        std::span<const int32_t> ids,
+        std::span<float> output);
+
+    size_t weight_uploads() const;
+    size_t executions() const;
+    size_t resident_weight_bytes() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}

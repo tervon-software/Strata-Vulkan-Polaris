@@ -46,7 +46,9 @@ include("${STRATA_ENGINE_ROOT}/cmake/backends/quant.cmake")
 strata_quant_layer()
 
 
-add_library(strata_vulkan_runtime STATIC runtime.cpp)
+add_library(strata_vulkan_runtime STATIC
+    runtime.cpp
+    compute.cpp)
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 

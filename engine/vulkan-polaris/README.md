@@ -230,3 +230,72 @@ RESULT=PASS
 
 Next stage: integrate the validated compute operations
 through the shared Vulkan Runtime.
+
+## Persistent Vulkan Compute validation — 2026-12-08
+
+- Parent commit: 5ceb547cc7611f49eeb6c42f5c1a0bf73c69e080
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- Target architecture: AMD Polaris, gfx803
+- Target GPUs: Radeon RX 470 and RX 570
+- Tested GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+
+Implementation:
+- Reusable Vulkan Compute interface.
+- Persistent GPU weight buffers.
+- Single explicit weight upload per compute session.
+- Repeated graph execution.
+- Dynamic input and expert-index updates.
+- Invalid input and expert-index rejection.
+- RAII resource ownership.
+
+Hardware validation:
+- Q4_0 MUL_MAT: PASS
+- Q4_K MUL_MAT: PASS
+- IQ4_XS MUL_MAT: PASS
+- Q8_0 MUL_MAT: PASS
+- Q4_0 MUL_MAT_ID: PASS
+- Q4_K MUL_MAT_ID: PASS
+- IQ4_XS MUL_MAT_ID: PASS
+- Q8_0 MUL_MAT_ID: PASS
+
+For every compute test:
+- WEIGHT_UPLOADS=1
+- EXECUTIONS=16
+- INVALID_INPUT_REJECTED=PASS
+- WEIGHT_REUSE=PASS
+- MAX_ABS_ERROR=0
+
+Total validation:
+- Compute executions: 128
+- Dense checked outputs: 8192
+- MoE checked outputs: 65536
+- Total checked outputs: 73728
+- Vulkan Runtime regression: PASS
+- RAM_VRAM_RAM=BYTE_EXACT
+- CTest: 9/9 passed
+- Total test duration: 0.55 seconds
+- RESULT=PASS
+
+Changed implementation files:
+- engine/vulkan-polaris/compute.hpp
+- engine/vulkan-polaris/compute.cpp
+- engine/vulkan-polaris/q4_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+Limitations:
+- Fixed-shape synchronous compute sessions.
+- Upload counters measure explicit application uploads,
+  not physical PCIe traffic.
+- Individual expert eviction is not implemented.
+- Adaptive Expert Cache is not integrated.
+- RX 470 separate hardware validation is pending.
+- Full model inference is not validated.
+- Existing Strata inference backends remain unchanged.
+
+Next stage:
+Adapt the original Strata Expert Cache and residency
+mechanisms to the validated Vulkan compute interface.
+
+Preserve the original expert selection, profiling,
+replacement policy and CPU/GPU workload distribution.

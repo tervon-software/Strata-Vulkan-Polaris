@@ -1,3 +1,4 @@
+#include "compute.hpp"
 #include "runtime.hpp"
 // Isolated Vulkan Q4_0 smoke test for Strata. The donor provides the Vulkan
 // dispatch; Strata's own dequantizer is the independent CPU reference.
@@ -46,19 +47,6 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
             iq4xs ? (kCols / 256) * 136 :
             q4k ? (kCols / 256) * 144 : (kCols / 32) * 18)) {
         std::cerr << "FAIL: incompatible Strata / GGML " << format << " layout\n";
-        return 1;
-    }
-
-    auto* selected = strata::vulkan::find_polaris();
-
-    if (!selected) {
-        std::cerr << "FAIL: Polaris Vulkan GPU not found\n";
-        return 1;
-    }
-
-    auto backend = strata::vulkan::open(selected);
-    if (!backend) {
-        std::cerr << "FAIL: could not initialize Vulkan backend\n";
         return 1;
     }
 
@@ -136,134 +124,158 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
         }
     }
 
-    std::vector<float> input(kCols * tokens);
-    for (int64_t j = 0; j < kCols * tokens; ++j)
-        input[j] = float((j * 17 + 3) % 37 - 18) / 32.0f;
 
-    std::vector<int32_t> ids(used * tokens);
-    for (int64_t t = 0; t < tokens; ++t) {
-        for (int64_t u = 0; u < used; ++u)
-            ids[t * used + u] =
-                int32_t((t * 3 + u * 5 + 1) % experts);
-    }
 
-    std::vector<float> expected(output_rows);
-    std::vector<float> dequant(kCols);
+    if (moe) {
+        const size_t block_bytes =
+            q8 ? 34 : iq4xs ? 136 : q4k ? 144 : 18;
 
-    for (int64_t t = 0; t < tokens; ++t) {
-        for (int64_t u = 0; u < used; ++u) {
-            const int64_t expert = ids[t * used + u];
+        const uint16_t base_scale =
+            q8 ? 0x2000 : iq4xs ? 0x1c00 :
+            q4k ? 0x2400 : 0x3c00;
+
+        for (int64_t e = 0; e < experts; ++e) {
+            const uint16_t scale =
+                uint16_t(base_scale + e * 128);
 
             for (int64_t row = 0; row < kRows; ++row) {
-                const int64_t wr = expert * kRows + row;
+                for (size_t off = 0;
+                     off < strata_row_bytes;
+                     off += block_bytes) {
 
-                if (!strata::quant::dequant_row(
-                        strata_type,
-                        weights.data() + wr * strata_row_bytes,
-                        dequant.data(), kCols)) {
-                    std::cerr << "FAIL: Strata dequantization\n";
-                    return 1;
+                    auto* block = weights.data()
+                        + (e * kRows + row)
+                            * strata_row_bytes + off;
+
+                    block[0] = uint8_t(scale);
+                    block[1] = uint8_t(scale >> 8);
                 }
-
-                double sum = 0.0;
-                for (int64_t col = 0; col < kCols; ++col)
-                    sum += double(dequant[col])
-                         * double(input[t * kCols + col]);
-
-                expected[(t * used + u) * kRows + row] =
-                    float(sum);
             }
         }
     }
 
-    ggml_init_params params = {};
-    params.mem_size = 512 * 1024;
-    params.no_alloc = true;
-    using context_ptr = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
-    context_ptr ctx(ggml_init(params), &ggml_free);
-    if (!ctx) {
-        std::cerr << "FAIL: GGML metadata allocation\n";
+    strata::vulkan::Compute compute;
+
+    if (!compute.initialize(
+            donor_type, kCols, kRows,
+            experts, used, tokens, weights)) {
+        std::cerr << "FAIL: compute initialization\n";
         return 1;
     }
 
-    ggml_tensor * w = moe
-        ? ggml_new_tensor_3d(ctx.get(), donor_type,
-                             kCols, kRows, experts)
-        : ggml_new_tensor_2d(ctx.get(), donor_type,
-                             kCols, kRows);
+    constexpr int steps = 16;
 
-    ggml_tensor * x = moe
-        ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32,
-                             kCols, 1, tokens)
-        : ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kCols);
-
-    ggml_tensor * id_tensor = moe
-        ? ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32,
-                             used, tokens)
-        : nullptr;
-
-    ggml_tensor * out = moe
-        ? ggml_mul_mat_id_ext(ctx.get(), w, x,
-                              id_tensor, nullptr, nullptr)
-        : ggml_mul_mat(ctx.get(), w, x);
-
-    if (moe) {
-        ggml_set_input(id_tensor);
-        if (out->ne[0] != kRows ||
-            out->ne[1] != used ||
-            out->ne[2] != tokens) {
-            std::cerr << "FAIL: MoE output shape\n";
-            return 1;
-        }
-    }
-    if (!w || !x || !out || ggml_nbytes(w) != weights.size() || ggml_nbytes(out) != output_rows * sizeof(float)) {
-        std::cerr << "FAIL: unexpected tensor shape or byte size\n";
-        return 1;
-    }
-    ggml_set_input(w);
-    ggml_set_input(x);
-    ggml_set_output(out);
-    ggml_cgraph * graph = ggml_new_graph(ctx.get());
-    if (!graph) {
-        std::cerr << "FAIL: graph allocation\n";
-        return 1;
-    }
-    ggml_build_forward_expand(graph, out);
-    if (!ggml_backend_dev_supports_op(selected, out)) {
-        std::cerr << "FAIL: selected Vulkan backend does not support " << format << " MUL_MAT\n";
-        return 1;
-    }
-
-    using buffer_ptr = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
-    buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backend.get()), &ggml_backend_buffer_free);
-    if (!buffer) {
-        std::cerr << "FAIL: Vulkan tensor-buffer allocation\n";
-        return 1;
-    }
-    ggml_backend_tensor_set(w, weights.data(), 0, weights.size());
-    ggml_backend_tensor_set(x, input.data(), 0, input.size() * sizeof(float));
-    if (moe)
-        ggml_backend_tensor_set(id_tensor, ids.data(),
-                                0, ids.size() * sizeof(int32_t));
-
-    if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) {
-        std::cerr << "FAIL: Vulkan graph execution\n";
-        return 1;
-    }
-    ggml_backend_synchronize(backend.get());
-    std::vector<float> actual(output_rows, 0.0f);
-    ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
+    std::vector<float> input(kCols * tokens);
+    std::vector<int32_t> ids(used * tokens);
+    std::vector<float> expected(output_rows);
+    std::vector<float> actual(output_rows);
+    std::vector<float> dequant(kCols);
 
     float max_abs = 0.0f;
-    for (int64_t row = 0; row < output_rows; ++row) {
-        const float delta = std::abs(actual[row] - expected[row]);
-        if (!std::isfinite(actual[row]) || delta > kAbsoluteTolerance + kRelativeTolerance * std::abs(expected[row])) {
-            std::cerr << "FAIL: row=" << row << " GPU=" << actual[row]
-                      << " Strata_CPU=" << expected[row] << " abs_error=" << delta << "\n";
+
+
+    for (int step = 0; step < steps; ++step) {
+
+        for (int64_t j = 0; j < kCols * tokens; ++j)
+            input[j] = float(
+                (j * 17 + 3 + step * 11) % 37 - 18)
+                / 32.0f;
+
+        for (int64_t t = 0; t < tokens; ++t)
+            for (int64_t u = 0; u < used; ++u)
+                ids[t * used + u] =
+                    int32_t(
+                        (t * 3 + u * 5 + 1 + step)
+                        % experts);
+
+        for (int64_t t = 0; t < tokens; ++t) {
+            for (int64_t u = 0; u < used; ++u) {
+                const int64_t expert =
+                    ids[t * used + u];
+
+                for (int64_t row = 0; row < kRows; ++row) {
+                    const int64_t wr =
+                        expert * kRows + row;
+
+                    if (!strata::quant::dequant_row(
+                            strata_type,
+                            weights.data()
+                                + wr * strata_row_bytes,
+                            dequant.data(), kCols))
+                        return 1;
+
+                    double sum = 0.0;
+
+                    for (int64_t col = 0; col < kCols; ++col)
+                        sum += double(dequant[col])
+                             * double(input[t * kCols + col]);
+
+                    expected[(t * used + u) * kRows + row]
+                        = float(sum);
+                }
+            }
+        }
+
+        const std::span<const int32_t> selected_ids =
+            moe ? std::span<const int32_t>(ids)
+                : std::span<const int32_t>();
+
+        if (!compute.execute(input, selected_ids, actual)) {
+            std::cerr << "FAIL: execution step "
+                      << step << "\n";
             return 1;
         }
-        max_abs = std::max(max_abs, delta);
+
+        for (int64_t row = 0; row < output_rows; ++row) {
+            const float delta =
+                std::abs(actual[row] - expected[row]);
+
+            if (!std::isfinite(actual[row]) ||
+                delta > kAbsoluteTolerance +
+                    kRelativeTolerance *
+                    std::abs(expected[row])) {
+                std::cerr << "FAIL: step=" << step
+                          << " row=" << row
+                          << " abs_error=" << delta << "\n";
+                return 1;
+            }
+
+            max_abs = std::max(max_abs, delta);
+        }
     }
+
+    if (compute.weight_uploads() != 1 ||
+        compute.executions() != steps ||
+        compute.resident_weight_bytes() != weights.size())
+        return 1;
+
+    // Reject malformed input without dispatch.
+    if (compute.execute(
+            std::span<const float>(),
+            std::span<const int32_t>(), actual))
+        return 1;
+
+    if (moe) {
+        ids[0] = int32_t(experts);
+
+        if (compute.execute(input, ids, actual))
+            return 1;
+    }
+
+    if (compute.executions() != steps)
+        return 1;
+
+    std::cout << "WEIGHT_UPLOADS="
+              << compute.weight_uploads() << "\n"
+              << "EXECUTIONS="
+              << compute.executions() << "\n"
+              << "RESIDENT_WEIGHT_BYTES="
+              << compute.resident_weight_bytes() << "\n"
+              << "TOTAL_CHECKED_OUTPUTS="
+              << output_rows * steps << "\n"
+              << "INVALID_INPUT_REJECTED=PASS\n"
+              << "WEIGHT_REUSE=PASS\n";
+
     if (moe)
         std::cout << "OP=MUL_MAT_ID\n"
                   << "EXPERTS=" << experts << "\n"
