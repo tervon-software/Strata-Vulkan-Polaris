@@ -70,3 +70,30 @@ Existing Strata inference backends remain unchanged.
 Full model inference is not yet validated.
 
 Next stage: IQ4_XS x F32 hardware parity.
+
+## IQ4_XS hardware validation — 2026-12-08
+
+- Parent commit: 10c06333125d34bf08b3c9ae9a8ae559c7454834
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+- Shape: 128x512 IQ4_XS x F32
+- Quant block: 256 weights, 136 bytes
+- CPU reference: Strata dequant_row
+- IQ4_XS MAX_ABS_ERROR=0
+- IQ4_XS hardware test: PASS
+- Q4_0 regression: PASS, MAX_ABS_ERROR=0
+- Q4_K regression: PASS, MAX_ABS_ERROR=0
+- CTest: 3/3 passed
+- Total test duration: 0.13 seconds
+- RESULT=PASS
+
+Changed implementation files:
+- engine/vulkan-polaris/q4_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+Scope: isolated Q4_0, Q4_K and IQ4_XS smoke tests.
+Existing Strata inference backends remain unchanged.
+Full model inference is not yet validated.
+
+Next stage: Q8_0 x F32 hardware parity.

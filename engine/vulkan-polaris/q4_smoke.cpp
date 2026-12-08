@@ -30,17 +30,20 @@ std::string uppercase(std::string s) {
     return s;
 }
 
-int run(bool q4k) {
-    const auto strata_type = q4k
+int run(bool q4k, bool iq4xs = false) {
+    const auto strata_type = iq4xs
+        ? strata::quant::Type::IQ4_XS : q4k
         ? strata::quant::Type::Q4_K
         : strata::quant::Type::Q4_0;
-    const auto donor_type = q4k
+    const auto donor_type = iq4xs
+        ? GGML_TYPE_IQ4_XS : q4k
         ? GGML_TYPE_Q4_K : GGML_TYPE_Q4_0;
-    const char* format = q4k ? "Q4_K" : "Q4_0";
+    const char* format = iq4xs ? "IQ4_XS" : q4k ? "Q4_K" : "Q4_0";
     const size_t strata_row_bytes = strata::quant::row_bytes(int(strata_type), kCols);
     const size_t donor_row_bytes = ggml_row_size(donor_type, kCols);
-    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t(q4k ? (kCols / 256) * 144 : (kCols / 32) * 18)) {
-        std::cerr << "FAIL: incompatible Strata / GGML Q4_0 layout\n";
+    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t(iq4xs ? (kCols / 256) * 136 :
+            q4k ? (kCols / 256) * 144 : (kCols / 32) * 18)) {
+        std::cerr << "FAIL: incompatible Strata / GGML " << format << " layout\n";
         return 1;
     }
 
@@ -72,7 +75,28 @@ int run(bool q4k) {
     }
 
     std::vector<uint8_t> weights(strata_row_bytes * kRows);
-    if (q4k) {
+    if (iq4xs) {
+        for (int64_t row = 0; row < kRows; ++row) {
+            for (int64_t block = 0; block < kCols / 256; ++block) {
+                auto* ptr = weights.data()
+                    + row * strata_row_bytes + block * 136;
+
+                // Binary16 scale: 1/256.
+                ptr[0] = 0x00;
+                ptr[1] = 0x1c;
+
+                // Packed high and low scale bits.
+                for (int j = 0; j < 6; ++j)
+                    ptr[2+j] = uint8_t(
+                        (row*19 + block*31 + j*43 + 17) % 256);
+
+                // Nonlinear four-bit weight indices.
+                for (int j = 0; j < 128; ++j)
+                    ptr[8+j] = uint8_t(
+                        (row*13 + block*23 + j*37 + 11) % 256);
+            }
+        }
+    } else if (q4k) {
         for (int64_t row = 0; row < kRows; ++row) {
             for (int64_t block = 0; block < kCols / 256; ++block) {
                 auto* ptr = weights.data()
@@ -113,7 +137,7 @@ int run(bool q4k) {
     for (int64_t row = 0; row < kRows; ++row) {
         if (!strata::quant::dequant_row(strata_type,
                 weights.data() + row * strata_row_bytes, dequant.data(), kCols)) {
-            std::cerr << "FAIL: Strata Q4_0 dequantization unavailable\n";
+            std::cerr << "FAIL: Strata " << format << " dequantization unavailable\n";
             return 1;
         }
         double sum = 0.0;
@@ -148,7 +172,7 @@ int run(bool q4k) {
     }
     ggml_build_forward_expand(graph, out);
     if (!ggml_backend_dev_supports_op(selected, out)) {
-        std::cerr << "FAIL: selected Vulkan backend does not support Q4_0 MUL_MAT\n";
+        std::cerr << "FAIL: selected Vulkan backend does not support " << format << " MUL_MAT\n";
         return 1;
     }
 
@@ -190,5 +214,7 @@ int main(int argc, char** argv) {
     if (argc == 1) return run(false);
     if (argc == 2 && std::string(argv[1]) == "q4_k")
         return run(true);
+    if (argc == 2 && std::string(argv[1]) == "iq4_xs")
+        return run(false, true);
     return 2;
 }
