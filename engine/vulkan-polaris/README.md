@@ -1,0 +1,45 @@
+# Experimental Polaris Vulkan module — Q4_0 smoke test
+
+Status: **HARDWARE-TESTED, PASS**. Branch: `work/vulkan-polaris`.
+
+This isolated CMake project uses the existing **pinned** llama.cpp Vulkan backend as a donor. It computes a 128×512 Q4_0 matrix × F32 vector on the AMD RX 570, and compares it against **Strata's own** `strata::quant::dequant_row()` CPU reference. It checks row-byte layout, rejects other devices (including llvmpipe), and refuses CPU fallback. A missing GPU or mismatched result is **FAIL**, never PASS.
+
+It does **not** link or modify Strata's inference engine, replace its quantization layer, change the CPU-expert scheduler, copy the ggml runtime into a release package, or establish model inference support.
+
+## Build and test on the RX 570 workstation
+
+From the root of `tervon-software/Strata-Vulkan-Polaris`, checkout branch `work/vulkan-polaris`. The donor must already exist at `~/develop/llama-vulkan-polaris-test`, pinned to `5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566`.
+
+```bash
+cmake -S engine/vulkan-polaris -B build-vulkan-polaris -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DSTRATA_LLAMA_CPP_DIR="$HOME/develop/llama-vulkan-polaris-test"
+cmake --build build-vulkan-polaris --target strata-vulkan-q4-smoke --parallel 8
+GGML_VK_VISIBLE_DEVICES=0 ctest --test-dir build-vulkan-polaris \
+  -R '^strata_vulkan_polaris_q4_0_smoke$' --output-on-failure
+```
+
+A successful CTest exit must also print `GPU=AMD Radeon RX 570 ...`, `BACKEND=VULKAN`, `STRATA_CPU_REFERENCE=dequant_row`, and `RESULT=PASS` when running the executable directly. The prior 407/407 `MUL_MAT` and 424/424 `MUL_MAT_ID` checks are **donor-only evidence** and do not count as this module's test result.
+
+**Hold point:** Do not merge this module into the Strata model execution path until this separate parity check is confirmed on the RX 570. Do not mark the module PASS based on compilation or the donor's earlier tests.
+
+## Hardware validation — 2026-12-08
+
+- Base commit: 3f72fa282604d2405e00a73c928c5076bc0c0df0
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+- Wavefront: 64
+- Native FP16: unavailable
+- Integer dot acceleration: unavailable
+- Matrix cores: none
+- Shape: 128x512 Q4_0 x F32
+- CPU reference: Strata dequant_row
+- MAX_ABS_ERROR=0
+- CTest: 1/1 passed
+- Test duration: 0.05 seconds
+- RESULT=PASS
+
+Scope: isolated Q4_0 smoke test only.
+Full model inference is not implemented or validated.
+Existing Strata inference backends remain unchanged.

@@ -1,0 +1,164 @@
+// Isolated Vulkan Q4_0 smoke test for Strata. The donor provides the Vulkan
+// dispatch; Strata's own dequantizer is the independent CPU reference.
+// This does not alter Strata's graph, scheduling, cache, or model execution.
+#include "ggml.h"
+#include "ggml-alloc.h"
+#include "ggml-backend.h"
+#include "strata/quant/dequant.hpp"
+#include "strata/quant/types.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+constexpr int64_t kCols = 512;
+constexpr int64_t kRows = 128;
+constexpr float kAbsoluteTolerance = 3.0e-3f;
+constexpr float kRelativeTolerance = 1.0e-3f;
+
+std::string uppercase(std::string s) {
+    for (char & ch : s) {
+        if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
+    }
+    return s;
+}
+
+int run() {
+    const size_t strata_row_bytes = strata::quant::row_bytes(int(strata::quant::Type::Q4_0), kCols);
+    const size_t donor_row_bytes = ggml_row_size(GGML_TYPE_Q4_0, kCols);
+    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t((kCols / 32) * 18)) {
+        std::cerr << "FAIL: incompatible Strata / GGML Q4_0 layout\n";
+        return 1;
+    }
+
+    ggml_backend_load_all();
+    ggml_backend_dev_t selected = nullptr;
+    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+        auto * dev = ggml_backend_dev_get(i);
+        if (!dev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
+        auto * reg = ggml_backend_dev_backend_reg(dev);
+        const std::string reg_name = reg ? uppercase(ggml_backend_reg_name(reg)) : "";
+        const char * description = ggml_backend_dev_description(dev);
+        const std::string device_description = description ? description : "";
+        if (reg_name.find("VULKAN") == std::string::npos) continue;
+        if (device_description.find("RX 570") == std::string::npos) continue;
+        selected = dev;
+        std::cout << "GPU=" << device_description << "\nBACKEND=" << reg_name << "\n";
+        break;
+    }
+    if (!selected) {
+        std::cerr << "FAIL: AMD RX 570 Vulkan device not detected (no CPU/llvmpipe fallback)\n";
+        return 1;
+    }
+
+    using backend_ptr = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
+    backend_ptr backend(ggml_backend_dev_init(selected, nullptr), &ggml_backend_free);
+    if (!backend) {
+        std::cerr << "FAIL: could not initialize Vulkan backend\n";
+        return 1;
+    }
+
+    std::vector<uint8_t> weights(strata_row_bytes * kRows);
+    for (int64_t row = 0; row < kRows; ++row) {
+        for (int64_t block = 0; block < kCols / 32; ++block) {
+            uint8_t * ptr = weights.data() + row * strata_row_bytes + block * 18;
+            ptr[0] = 0x00; // IEEE-754 binary16, little-endian: 1.0
+            ptr[1] = 0x3c;
+            for (int j = 0; j < 16; ++j) {
+                const unsigned lo = unsigned((row * 7 + block * 3 + j * 5 + 2) % 16);
+                const unsigned hi = unsigned((row * 11 + block * 9 + j * 3 + 6) % 16);
+                ptr[2 + j] = uint8_t(lo | (hi << 4));
+            }
+        }
+    }
+
+    std::vector<float> input(kCols);
+    for (int64_t j = 0; j < kCols; ++j) input[j] = float((j * 17 + 3) % 37 - 18) / 32.0f;
+    std::vector<float> expected(kRows);
+    std::vector<float> dequant(kCols);
+    for (int64_t row = 0; row < kRows; ++row) {
+        if (!strata::quant::dequant_row(strata::quant::Type::Q4_0,
+                weights.data() + row * strata_row_bytes, dequant.data(), kCols)) {
+            std::cerr << "FAIL: Strata Q4_0 dequantization unavailable\n";
+            return 1;
+        }
+        double sum = 0.0;
+        for (int64_t col = 0; col < kCols; ++col) sum += double(dequant[col]) * double(input[col]);
+        expected[row] = float(sum);
+    }
+
+    ggml_init_params params = {};
+    params.mem_size = 512 * 1024;
+    params.no_alloc = true;
+    using context_ptr = std::unique_ptr<ggml_context, decltype(&ggml_free)>;
+    context_ptr ctx(ggml_init(params), &ggml_free);
+    if (!ctx) {
+        std::cerr << "FAIL: GGML metadata allocation\n";
+        return 1;
+    }
+
+    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q4_0, kCols, kRows);
+    ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kCols);
+    ggml_tensor * out = ggml_mul_mat(ctx.get(), w, x);
+    if (!w || !x || !out || ggml_nbytes(w) != weights.size() || ggml_nbytes(out) != kRows * sizeof(float)) {
+        std::cerr << "FAIL: unexpected tensor shape or byte size\n";
+        return 1;
+    }
+    ggml_set_input(w);
+    ggml_set_input(x);
+    ggml_set_output(out);
+    ggml_cgraph * graph = ggml_new_graph(ctx.get());
+    if (!graph) {
+        std::cerr << "FAIL: graph allocation\n";
+        return 1;
+    }
+    ggml_build_forward_expand(graph, out);
+    if (!ggml_backend_dev_supports_op(selected, out)) {
+        std::cerr << "FAIL: selected Vulkan backend does not support Q4_0 MUL_MAT\n";
+        return 1;
+    }
+
+    using buffer_ptr = std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)>;
+    buffer_ptr buffer(ggml_backend_alloc_ctx_tensors(ctx.get(), backend.get()), &ggml_backend_buffer_free);
+    if (!buffer) {
+        std::cerr << "FAIL: Vulkan tensor-buffer allocation\n";
+        return 1;
+    }
+    ggml_backend_tensor_set(w, weights.data(), 0, weights.size());
+    ggml_backend_tensor_set(x, input.data(), 0, input.size() * sizeof(float));
+    if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) {
+        std::cerr << "FAIL: Vulkan graph execution\n";
+        return 1;
+    }
+    ggml_backend_synchronize(backend.get());
+    std::vector<float> actual(kRows, 0.0f);
+    ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
+
+    float max_abs = 0.0f;
+    for (int64_t row = 0; row < kRows; ++row) {
+        const float delta = std::abs(actual[row] - expected[row]);
+        if (!std::isfinite(actual[row]) || delta > kAbsoluteTolerance + kRelativeTolerance * std::abs(expected[row])) {
+            std::cerr << "FAIL: row=" << row << " GPU=" << actual[row]
+                      << " Strata_CPU=" << expected[row] << " abs_error=" << delta << "\n";
+            return 1;
+        }
+        max_abs = std::max(max_abs, delta);
+    }
+    std::cout << "SHAPE=" << kRows << "x" << kCols << " Q4_0 x F32\n"
+              << "STRATA_CPU_REFERENCE=dequant_row\n"
+              << "MAX_ABS_ERROR=" << max_abs << "\n"
+              << "RESULT=PASS\n";
+    return 0;
+}
+}
+
+int main() {
+    return run();
+}

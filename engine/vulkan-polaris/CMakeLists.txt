@@ -1,0 +1,54 @@
+cmake_minimum_required(VERSION 3.24)
+project(strata_vulkan_polaris_smoke LANGUAGES C CXX)
+
+# Isolated test executable only. This never configures the Strata GPU engine.
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+get_filename_component(STRATA_ENGINE_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+set(STRATA_LLAMA_CPP_DIR "" CACHE PATH "Existing local checkout of the pinned Vulkan donor")
+if(NOT STRATA_LLAMA_CPP_DIR OR NOT EXISTS "${STRATA_LLAMA_CPP_DIR}/ggml/CMakeLists.txt")
+  message(FATAL_ERROR "Set -DSTRATA_LLAMA_CPP_DIR=/path/to/llama-vulkan-polaris-test")
+endif()
+
+find_package(Git REQUIRED)
+execute_process(
+  COMMAND "${GIT_EXECUTABLE}" -C "${STRATA_LLAMA_CPP_DIR}" rev-parse HEAD
+  OUTPUT_VARIABLE STRATA_DONOR_HEAD OUTPUT_STRIP_TRAILING_WHITESPACE
+  RESULT_VARIABLE STRATA_DONOR_HEAD_RESULT ERROR_QUIET)
+set(STRATA_REQUIRED_DONOR_HEAD "5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566")
+if(NOT STRATA_DONOR_HEAD_RESULT EQUAL 0 OR NOT STRATA_DONOR_HEAD STREQUAL STRATA_REQUIRED_DONOR_HEAD)
+  message(FATAL_ERROR "Vulkan donor HEAD mismatch: got '${STRATA_DONOR_HEAD}', expected '${STRATA_REQUIRED_DONOR_HEAD}'")
+endif()
+
+# Use the donor's tested Vulkan implementation without importing its inference engine
+# or replacing the trimmed ggml oracle shipped by Strata.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(GGML_STATIC ON CACHE BOOL "" FORCE)
+set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+set(GGML_HIP OFF CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(GGML_CCACHE OFF CACHE BOOL "" FORCE)
+add_subdirectory("${STRATA_LLAMA_CPP_DIR}/ggml" "${CMAKE_BINARY_DIR}/donor-ggml" EXCLUDE_FROM_ALL)
+
+# Reuse Strata's actual quantization source and scalar dequantizer as the CPU oracle.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64|X64)$")
+  set(STRATA_CPU_X86 ON)
+else()
+  message(FATAL_ERROR "This first Polaris test module is restricted to the approved x86_64 workstation")
+endif()
+set(STRATA_QUANT_ROOT "${STRATA_ENGINE_ROOT}")
+set(STRATA_BUILD_TESTS OFF)
+include("${STRATA_ENGINE_ROOT}/cmake/backends/quant.cmake")
+strata_quant_layer()
+
+add_executable(strata-vulkan-q4-smoke q4_smoke.cpp)
+target_include_directories(strata-vulkan-q4-smoke PRIVATE "${STRATA_ENGINE_ROOT}/include")
+target_link_libraries(strata-vulkan-q4-smoke PRIVATE ggml strata_quant)
+
+enable_testing()
+add_test(NAME strata_vulkan_polaris_q4_0_smoke COMMAND strata-vulkan-q4-smoke)
+set_tests_properties(strata_vulkan_polaris_q4_0_smoke PROPERTIES TIMEOUT 120)
