@@ -67,3 +67,10 @@ add_test(NAME strata_vulkan_polaris_q8_0_smoke
          COMMAND strata-vulkan-q4-smoke q8_0)
 set_tests_properties(strata_vulkan_polaris_q8_0_smoke
                      PROPERTIES TIMEOUT 120)
+
+foreach(fmt q4_0 q4_k iq4_xs q8_0)
+  add_test(NAME strata_vulkan_polaris_moe_${fmt}
+           COMMAND strata-vulkan-q4-smoke moe_${fmt})
+  set_tests_properties(strata_vulkan_polaris_moe_${fmt}
+                       PROPERTIES TIMEOUT 120)
+endforeach()

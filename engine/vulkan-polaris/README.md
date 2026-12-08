@@ -125,3 +125,54 @@ Existing Strata inference backends remain unchanged.
 Full model inference is not yet validated.
 
 Next stage: MoE MUL_MAT_ID hardware parity.
+
+## MoE MUL_MAT_ID hardware validation — 2026-12-08
+
+- Parent commit: 62d489b12d773c4f4be3edfc79f759af3d88cb51
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+- Operation: MUL_MAT_ID
+- Expert matrix: 128x512
+- Total experts: 8
+- Active experts per token: 2
+- Tokens: 4
+- Checked outputs per format: 1024
+- Total checked MoE outputs: 4096
+- CPU reference: Strata dequant_row
+
+MoE hardware results:
+- Q4_0: PASS, MAX_ABS_ERROR=0
+- Q4_K: PASS, MAX_ABS_ERROR=0
+- IQ4_XS: PASS, MAX_ABS_ERROR=0
+- Q8_0: PASS, MAX_ABS_ERROR=0
+
+Regression results:
+- Q4_0 MUL_MAT: PASS
+- Q4_K MUL_MAT: PASS
+- IQ4_XS MUL_MAT: PASS
+- Q8_0 MUL_MAT: PASS
+
+CTest: 8/8 passed.
+Total test duration: 0.38 seconds.
+RESULT=PASS
+
+Changed implementation files:
+- engine/vulkan-polaris/q4_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+All planned isolated quantization and MoE smoke tests passed.
+Existing Strata inference backends remain unchanged.
+Full model inference and production performance are not validated.
+
+Next stage: Vulkan integration into the Strata inference engine.
+
+Preserve existing Strata mechanisms:
+- Adaptive expert cache and residency policy.
+- Expert routing and CPU/GPU workload distribution.
+- Expert frequency profiling and profile persistence.
+- VRAM/RAM/NVMe memory management.
+- MTP and existing inference optimizations.
+
+CUDA-specific memory operations require Vulkan adaptation.
+Do not replace Strata's existing expert-cache policy.

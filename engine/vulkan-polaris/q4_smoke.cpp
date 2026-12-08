@@ -30,7 +30,12 @@ std::string uppercase(std::string s) {
     return s;
 }
 
-int run(bool q4k, bool iq4xs = false, bool q8 = false) {
+int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
+    const int64_t experts = moe ? 8 : 1;
+    const int64_t used = moe ? 2 : 1;
+    const int64_t tokens = moe ? 4 : 1;
+    const int64_t weight_rows = kRows * experts;
+    const int64_t output_rows = kRows * used * tokens;
     const auto strata_type = q8
         ? strata::quant::Type::Q8_0 : iq4xs
         ? strata::quant::Type::IQ4_XS : q4k
@@ -77,9 +82,9 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
         return 1;
     }
 
-    std::vector<uint8_t> weights(strata_row_bytes * kRows);
+    std::vector<uint8_t> weights(strata_row_bytes * weight_rows);
     if (q8) {
-        for (int64_t row = 0; row < kRows; ++row) {
+        for (int64_t row = 0; row < weight_rows; ++row) {
             for (int64_t block = 0; block < kCols / 32; ++block) {
                 auto* ptr = weights.data()
                     + row * strata_row_bytes + block * 34;
@@ -97,7 +102,7 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
             }
         }
     } else if (iq4xs) {
-        for (int64_t row = 0; row < kRows; ++row) {
+        for (int64_t row = 0; row < weight_rows; ++row) {
             for (int64_t block = 0; block < kCols / 256; ++block) {
                 auto* ptr = weights.data()
                     + row * strata_row_bytes + block * 136;
@@ -118,7 +123,7 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
             }
         }
     } else if (q4k) {
-        for (int64_t row = 0; row < kRows; ++row) {
+        for (int64_t row = 0; row < weight_rows; ++row) {
             for (int64_t block = 0; block < kCols / 256; ++block) {
                 auto* ptr = weights.data()
                     + row * strata_row_bytes + block * 144;
@@ -138,7 +143,7 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
                         (row*11 + block*19 + j*23 + 7) % 256);
             }
         }
-    } else for (int64_t row = 0; row < kRows; ++row) {
+    } else for (int64_t row = 0; row < weight_rows; ++row) {
         for (int64_t block = 0; block < kCols / 32; ++block) {
             uint8_t * ptr = weights.data() + row * strata_row_bytes + block * 18;
             ptr[0] = 0x00; // IEEE-754 binary16, little-endian: 1.0
@@ -151,19 +156,44 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
         }
     }
 
-    std::vector<float> input(kCols);
-    for (int64_t j = 0; j < kCols; ++j) input[j] = float((j * 17 + 3) % 37 - 18) / 32.0f;
-    std::vector<float> expected(kRows);
+    std::vector<float> input(kCols * tokens);
+    for (int64_t j = 0; j < kCols * tokens; ++j)
+        input[j] = float((j * 17 + 3) % 37 - 18) / 32.0f;
+
+    std::vector<int32_t> ids(used * tokens);
+    for (int64_t t = 0; t < tokens; ++t) {
+        for (int64_t u = 0; u < used; ++u)
+            ids[t * used + u] =
+                int32_t((t * 3 + u * 5 + 1) % experts);
+    }
+
+    std::vector<float> expected(output_rows);
     std::vector<float> dequant(kCols);
-    for (int64_t row = 0; row < kRows; ++row) {
-        if (!strata::quant::dequant_row(strata_type,
-                weights.data() + row * strata_row_bytes, dequant.data(), kCols)) {
-            std::cerr << "FAIL: Strata " << format << " dequantization unavailable\n";
-            return 1;
+
+    for (int64_t t = 0; t < tokens; ++t) {
+        for (int64_t u = 0; u < used; ++u) {
+            const int64_t expert = ids[t * used + u];
+
+            for (int64_t row = 0; row < kRows; ++row) {
+                const int64_t wr = expert * kRows + row;
+
+                if (!strata::quant::dequant_row(
+                        strata_type,
+                        weights.data() + wr * strata_row_bytes,
+                        dequant.data(), kCols)) {
+                    std::cerr << "FAIL: Strata dequantization\n";
+                    return 1;
+                }
+
+                double sum = 0.0;
+                for (int64_t col = 0; col < kCols; ++col)
+                    sum += double(dequant[col])
+                         * double(input[t * kCols + col]);
+
+                expected[(t * used + u) * kRows + row] =
+                    float(sum);
+            }
         }
-        double sum = 0.0;
-        for (int64_t col = 0; col < kCols; ++col) sum += double(dequant[col]) * double(input[col]);
-        expected[row] = float(sum);
     }
 
     ggml_init_params params = {};
@@ -176,10 +206,37 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
         return 1;
     }
 
-    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), donor_type, kCols, kRows);
-    ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kCols);
-    ggml_tensor * out = ggml_mul_mat(ctx.get(), w, x);
-    if (!w || !x || !out || ggml_nbytes(w) != weights.size() || ggml_nbytes(out) != kRows * sizeof(float)) {
+    ggml_tensor * w = moe
+        ? ggml_new_tensor_3d(ctx.get(), donor_type,
+                             kCols, kRows, experts)
+        : ggml_new_tensor_2d(ctx.get(), donor_type,
+                             kCols, kRows);
+
+    ggml_tensor * x = moe
+        ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32,
+                             kCols, 1, tokens)
+        : ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kCols);
+
+    ggml_tensor * id_tensor = moe
+        ? ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32,
+                             used, tokens)
+        : nullptr;
+
+    ggml_tensor * out = moe
+        ? ggml_mul_mat_id_ext(ctx.get(), w, x,
+                              id_tensor, nullptr, nullptr)
+        : ggml_mul_mat(ctx.get(), w, x);
+
+    if (moe) {
+        ggml_set_input(id_tensor);
+        if (out->ne[0] != kRows ||
+            out->ne[1] != used ||
+            out->ne[2] != tokens) {
+            std::cerr << "FAIL: MoE output shape\n";
+            return 1;
+        }
+    }
+    if (!w || !x || !out || ggml_nbytes(w) != weights.size() || ggml_nbytes(out) != output_rows * sizeof(float)) {
         std::cerr << "FAIL: unexpected tensor shape or byte size\n";
         return 1;
     }
@@ -205,16 +262,20 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
     }
     ggml_backend_tensor_set(w, weights.data(), 0, weights.size());
     ggml_backend_tensor_set(x, input.data(), 0, input.size() * sizeof(float));
+    if (moe)
+        ggml_backend_tensor_set(id_tensor, ids.data(),
+                                0, ids.size() * sizeof(int32_t));
+
     if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) {
         std::cerr << "FAIL: Vulkan graph execution\n";
         return 1;
     }
     ggml_backend_synchronize(backend.get());
-    std::vector<float> actual(kRows, 0.0f);
+    std::vector<float> actual(output_rows, 0.0f);
     ggml_backend_tensor_get(out, actual.data(), 0, actual.size() * sizeof(float));
 
     float max_abs = 0.0f;
-    for (int64_t row = 0; row < kRows; ++row) {
+    for (int64_t row = 0; row < output_rows; ++row) {
         const float delta = std::abs(actual[row] - expected[row]);
         if (!std::isfinite(actual[row]) || delta > kAbsoluteTolerance + kRelativeTolerance * std::abs(expected[row])) {
             std::cerr << "FAIL: row=" << row << " GPU=" << actual[row]
@@ -223,6 +284,13 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false) {
         }
         max_abs = std::max(max_abs, delta);
     }
+    if (moe)
+        std::cout << "OP=MUL_MAT_ID\n"
+                  << "EXPERTS=" << experts << "\n"
+                  << "ACTIVE_EXPERTS=" << used << "\n"
+                  << "TOKENS=" << tokens << "\n"
+                  << "CHECKED_OUTPUTS=" << output_rows << "\n";
+
     std::cout << "SHAPE=" << kRows << "x" << kCols << " " << format << " x F32\n"
               << "STRATA_CPU_REFERENCE=dequant_row\n"
               << "MAX_ABS_ERROR=" << max_abs << "\n"
@@ -239,5 +307,16 @@ int main(int argc, char** argv) {
         return run(false, true);
     if (argc == 2 && std::string(argv[1]) == "q8_0")
         return run(false, false, true);
+    if (argc == 2) {
+        const std::string mode(argv[1]);
+        if (mode == "moe_q4_0")
+            return run(false, false, false, true);
+        if (mode == "moe_q4_k")
+            return run(true, false, false, true);
+        if (mode == "moe_iq4_xs")
+            return run(false, true, false, true);
+        if (mode == "moe_q8_0")
+            return run(false, false, true, true);
+    }
     return 2;
 }
