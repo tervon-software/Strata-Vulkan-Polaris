@@ -21,6 +21,29 @@ if(NOT STRATA_DONOR_HEAD_RESULT EQUAL 0 OR NOT STRATA_DONOR_HEAD STREQUAL STRATA
   message(FATAL_ERROR "Vulkan donor HEAD mismatch: got '${STRATA_DONOR_HEAD}', expected '${STRATA_REQUIRED_DONOR_HEAD}'")
 endif()
 
+
+# Require the exact hardware-validated donor patch.
+set(STRATA_DONOR_PATCH
+    "${CMAKE_CURRENT_LIST_DIR}/patches/llama-imrope-fusion.patch")
+
+execute_process(
+  COMMAND "${GIT_EXECUTABLE}"
+          -C "${STRATA_LLAMA_CPP_DIR}"
+          diff --binary --full-index HEAD --
+  OUTPUT_VARIABLE STRATA_DONOR_ACTUAL_PATCH
+  RESULT_VARIABLE STRATA_DONOR_PATCH_RESULT)
+
+file(READ "${STRATA_DONOR_PATCH}"
+     STRATA_DONOR_EXPECTED_PATCH)
+
+if(NOT STRATA_DONOR_PATCH_RESULT EQUAL 0 OR
+   NOT STRATA_DONOR_ACTUAL_PATCH STREQUAL STRATA_DONOR_EXPECTED_PATCH)
+  message(FATAL_ERROR
+    "Vulkan donor patch mismatch. Apply the documented pinned patch.")
+endif()
+
+message(STATUS "Strata Vulkan donor patch verified")
+
 # Use the donor's tested Vulkan implementation without importing its inference engine
 # or replacing the trimmed ggml oracle shipped by Strata.
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -51,7 +74,8 @@ add_library(strata_vulkan_runtime STATIC
     compute.cpp
     rms_norm.cpp
     rope.cpp
-    rope_table.cpp)
+    rope_table.cpp
+    fused_norm_rope.cpp)
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 
@@ -267,4 +291,34 @@ add_test(
 
 set_tests_properties(
     strata_vulkan_polaris_imrope_fallback
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-fused-imrope-table-smoke
+    fused_imrope_table_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-fused-imrope-table-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_fused_imrope_table
+    COMMAND strata-vulkan-fused-imrope-table-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_fused_imrope_table
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-fused-norm-rope-smoke
+    fused_norm_rope_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-fused-norm-rope-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_fused_norm_rope
+    COMMAND strata-vulkan-fused-norm-rope-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_fused_norm_rope
     PROPERTIES TIMEOUT 600)

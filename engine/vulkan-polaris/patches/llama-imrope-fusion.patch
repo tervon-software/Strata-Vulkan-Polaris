@@ -1,0 +1,195 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+index d3d2d0dba327bdd90278a64e005b8c22a13fae9a..1c8b55cf148f29f9adf32e7a9eae70eac10ef589 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-push-constants.h
+@@ -595,8 +595,13 @@ static_assert(sizeof(vk_op_rope_push_constants) <= 128, "sizeof(vk_op_rope_push_
+ struct vk_op_rms_norm_mul_rope_push_constants {
+     vk_op_binary_push_constants bin;
+     vk_op_rope_push_constants rope;
++    uint32_t table_max_pos;
+ };
+ 
++static_assert(
++    sizeof(vk_op_rms_norm_mul_rope_push_constants) <= 256);
++
++
+ struct vk_op_soft_max_push_constants {
+     uint32_t KX;
+     uint32_t KY;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c14533aadf29 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -13049,7 +13049,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+ 
+         tensors[0] = rms->src[0];
+         tensors[1] = other_src;
+-        tensors[2] = mul;
++        tensors[2] = rope->src[3] ?
++            rope->src[3] : mul;
+         tensors[3] = rope->src[1]; // pos
+         tensors[4] = rope->src[2]; // ff
+         tensors[5] = cgraph->nodes[node_idx + ctx->num_additional_fused_ops]; // dst
+@@ -13058,6 +13059,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+ 
+         vk_op_rms_norm_mul_rope_push_constants pc;
+         pc.bin = bin;
++        pc.table_max_pos = 0;
++
++        if (rope->src[3]) {
++            const ggml_tensor * table = rope->src[3];
++            const int32_t * rp =
++                (const int32_t *)rope->op_params;
++
++            GGML_ASSERT(rp[2] == GGML_ROPE_TYPE_IMROPE);
++            GGML_ASSERT(rp[1] == 64);
++            GGML_ASSERT(rp[15] == 0);
++            GGML_ASSERT(rp[11] == 11);
++            GGML_ASSERT(rp[12] == 11);
++            GGML_ASSERT(rp[13] == 10);
++            GGML_ASSERT(rp[14] == 0);
++            GGML_ASSERT(rope->src[2] == nullptr);
++
++            GGML_ASSERT(table->type == GGML_TYPE_F32);
++            GGML_ASSERT(ggml_is_contiguous(table));
++            GGML_ASSERT(table->ne[0] == 64);
++            GGML_ASSERT(table->ne[1] > 0);
++            GGML_ASSERT(table->ne[1] <= 67108863);
++            GGML_ASSERT(table->ne[2] == 1);
++            GGML_ASSERT(table->ne[3] == 1);
++            GGML_ASSERT(get_misalign_bytes(ctx, table) == 0);
++
++            pc.table_max_pos = (uint32_t)table->ne[1];
++        }
+         pc.rope = ggml_vk_make_rope_constants(rope, rope->src[0], tensors[4] != nullptr, false, set_rows_stride);
+ 
+         const auto & pipelines = tensors[5]->type == GGML_TYPE_F16 ? ctx->device->pipeline_rms_norm_mul_rope_f32_f16 : ctx->device->pipeline_rms_norm_mul_rope_f32_f32;
+@@ -14740,6 +14768,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+ 
+         break;
+     case GGML_OP_ROPE:
++        // Strata angle tables require RMSNorm/RoPE fusion.
++        // Never silently execute the analytical-only path.
++        GGML_ASSERT(cgraph->nodes[node_idx]->src[3] == nullptr);
+         ggml_vk_rope(ctx, compute_ctx, cgraph, node_idx, false);
+ 
+         break;
+@@ -16390,8 +16421,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
+         return false;
+     }
+ 
+-    // only norm/neox are handled in the shader
+-    if (mode != GGML_ROPE_TYPE_NEOX && mode != GGML_ROPE_TYPE_NORMAL) {
++    // NORMAL, NEOX and IMROPE use the shared-memory
++    // RMS normalization output in the fused shader.
++    if (mode != GGML_ROPE_TYPE_NEOX &&
++        mode != GGML_ROPE_TYPE_NORMAL &&
++        mode != GGML_ROPE_TYPE_IMROPE) {
+         return false;
+     }
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl
+index dc657f3c70844789e636ed330f60043f5f9f59db..cef8a2aa7ea88ccc30bd765ada727ca56300c46b 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl
+@@ -16,6 +16,7 @@ layout (push_constant) uniform parameter
+     float param1; float param2; int param3;
+ #if RMS_NORM_ROPE_FUSION
+     rope_params rope;
++    uint table_max_pos;
+ #endif
+ } p;
+ 
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+index 27755bb0977c33564e3057d363aadba889cd3ed6..25c95135a8472831274dd8ee4306e2bd8e245c99 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rms_norm.comp
+@@ -21,7 +21,10 @@ layout (binding = 1) readonly buffer B {B_TYPE data_b[];};
+ 
+ // data is passed from rms_norm -> rope through shared memory.
+ // rms_norm calls this data_d, rope calls this rope_data_a.
+-// Binding 2 is not used
++// Binding 2: optional persistent Strata angle table.
++layout (binding = 2) readonly buffer R_TABLE {
++    float rope_data_table[];
++};
+ // host picks a block size such that ncols <= 2*BLOCK_SIZE
+ shared FLOAT_TYPE rope_data_a[2*BLOCK_SIZE];
+ #define data_d rope_data_a
+@@ -32,12 +35,17 @@ layout (binding = 5) writeonly buffer R_D {ROPE_D_TYPE rope_data_d[];};
+ layout (binding = 6) readonly buffer R_I {uvec2 rope_data_i[];}; // indices for set_rows
+ 
+ #include "rope_params.glsl"
++uint rope_table_capacity() {
++    return p.table_max_pos;
++}
++
+ #include "rope_funcs.glsl"
+ 
+ #define GGML_ROPE_TYPE_NORMAL 0
+ #define GGML_ROPE_TYPE_NEOX   2
+ #define GGML_ROPE_TYPE_MROPE  8
+ #define GGML_ROPE_TYPE_VISION 24
++#define GGML_ROPE_TYPE_IMROPE 40
+ 
+ #elif RMS_NORM_ADD_FUSION
+ 
+@@ -196,6 +204,8 @@ void rms_norm(uint num_iters) {
+                     rope_neox(t, row, channel, samp, rp);
+                 } else if (rp.rope_mode == GGML_ROPE_TYPE_NORMAL) {
+                     rope_norm(t, row, channel, samp, rp);
++                } else if (rp.rope_mode == GGML_ROPE_TYPE_IMROPE) {
++                    rope_multi(t, row, channel, samp, rp);
+                 }
+             }
+ #endif
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/rope_funcs.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/rope_funcs.glsl
+index feb55b2039a63c25b3cdef7686c85d686fd47794..1bec33eab77dc6fda103353226d9cbd5ca8265a8 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/rope_funcs.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/rope_funcs.glsl
+@@ -172,7 +172,44 @@ void rope_multi(const uint i0, const uint i1, const uint i2, const uint i3, rope
+     const float freq_factor = p.has_ff != 0 ? rope_data_ff[iw/2] : 1.0f;
+ 
+     float cos_theta, sin_theta;
+-    rope_yarn(theta_base / freq_factor, iw, cos_theta, sin_theta, p);
++#if RMS_NORM_ROPE_FUSION
++    // Strata IMRoPE: 32 pairs, T/H/W interleaving.
++    if (p.is_imrope != 0 &&
++        p.n_dims == 64 &&
++        p.n_offs == 0 &&
++        p.sections[0] == 11 &&
++        p.sections[1] == 11 &&
++        p.sections[2] == 10 &&
++        p.sections[3] == 0 &&
++        p.has_ff == 0 &&
++        p.is_back == 0) {
++
++        const uint pair_idx = iw / 2;
++        const uint axis = pair_idx % 3;
++        const int pos =
++            rope_data_pos[i2 + p.ne02 * axis];
++
++        if (pos >= 0 &&
++            uint(pos) < rope_table_capacity()) {
++
++            const uint idx =
++                uint(pos) * 64 + pair_idx * 2;
++
++            cos_theta = rope_data_table[idx];
++            sin_theta = rope_data_table[idx + 1];
++
++        } else {
++            rope_yarn(
++                theta_base / freq_factor,
++                iw, cos_theta, sin_theta, p);
++        }
++    } else
++#endif
++    {
++        rope_yarn(
++            theta_base / freq_factor,
++            iw, cos_theta, sin_theta, p);
++    }
+ 
+     // idst/ix point at channel i0/2; the first channel of the rotated pair is p.n_offs + iw/2 = i0/2 + p.n_offs/2
+     const float x0 = float(rope_data_a[ix + p.n_offs/2 + 0]);

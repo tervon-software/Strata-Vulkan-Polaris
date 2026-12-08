@@ -982,3 +982,143 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next approved stage:
 9.3.4 — Fused RMSNorm and RoPE.
+
+## Stage 9.3.4 — Fused RMSNorm and IMRoPE — 2026-12-08
+
+Parent commit:
+693f6e66a6542308e9790fa85447802f1c8a269e
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+
+Pinned Vulkan donor:
+5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+
+Required donor patch:
+patches/llama-imrope-fusion.patch
+
+Implementation:
+- Existing Vulkan RMSNorm/MUL/RoPE fusion extended
+  to support IMRoPE.
+- Existing RMSNorm and IMRoPE shader logic reused.
+- FP32, head dimensions 128 and 256.
+- Rotary dimensions: 64.
+- Original Strata sections 11/11/10/0.
+- Original FP64-generated cosine/sine tables.
+- Persistent interleaved FP32 angle table.
+- Pair-level analytical fallback inside the same shader.
+- No intermediate CPU result selection.
+- Shared gamma weights.
+- Strided input and dense output.
+- Existing shader input addressing preserved.
+- Reusable FusedNormRope Runtime component.
+- Persistent GPU buffers and computation graph.
+- Analytical-only and cached-angle modes.
+- Explicit table upload once per initialized component.
+- Existing standalone RMSNorm and RoPE preserved.
+- Exact donor patch checked during CMake configuration.
+
+Hardware validation:
+
+9.3.4.1 — Donor fusion audit:
+- Existing donor RMS_NORM_MUL_ROPE tests: 445/445 PASS.
+- Original donor did not fuse IMRoPE.
+
+9.3.4.2 — Analytical IMRoPE fusion:
+- Extended donor tests: 445/445 PASS.
+- IMRoPE fused dispatch confirmed by GPU profiler.
+
+9.3.4.3 — Fused table and fallback:
+- Configurations: 18.
+- Numerical cases: 2304.
+- Verified values: 6045696.
+- Maximum absolute error: 7.15256e-07.
+- Fused dispatches: 4608.
+- All eight coordinate availability combinations: PASS.
+- Table readback: BYTE_EXACT.
+- Unfused table guard: PASS.
+- Regression: 29/29 PASS.
+- Regression duration: 17.96 seconds.
+
+9.3.4.4 — Strided input:
+- Configurations: 72.
+- Numerical cases: 9216.
+- Verified values: 24182784.
+- Maximum absolute error: 7.15256e-07.
+- Single fused dispatches: 18432/18432 PASS.
+- Tested strides: head_dim, head_dim+16,
+  2*head_dim and 3*head_dim.
+- Padding sentinel: 10000.
+- Table readback: BYTE_EXACT.
+
+9.3.4.5 — Runtime integration:
+- FusedNormRope static library build: PASS.
+
+9.3.4.6 — Runtime hardware validation:
+- Configurations: 180.
+- Numerical cases: 5760.
+- Verified values: 15114240.
+- Maximum absolute error against separately
+  validated RMSNorm and RoPE components: 0.
+- Host alias cases: 1152.
+- Host alias results: BYTE_EXACT.
+- Additional stride head_dim+1: PASS.
+- Analytical mode: PASS.
+- Table fallback mode: PASS.
+- Persistent graph replay: PASS.
+- Table upload counter: PASS.
+- Invalid arguments: PASS.
+- Dedicated Runtime test: PASS.
+- Remaining regression tests: 29/29 PASS.
+- Remaining regression duration: 20.01 seconds.
+- Combined test result: 30/30 PASS.
+
+Evidence:
+- User-provided hardware execution logs.
+- GPU dispatch profile validation.
+- User-provided numerical and regression results.
+
+Changed Strata files:
+- engine/vulkan-polaris/fused_norm_rope.hpp
+- engine/vulkan-polaris/fused_norm_rope.cpp
+- engine/vulkan-polaris/fused_norm_rope_smoke.cpp
+- engine/vulkan-polaris/fused_imrope_table_smoke.cpp
+- engine/vulkan-polaris/patches/llama-imrope-fusion.patch
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Reproducing the donor checkout:
+
+Use an existing clean checkout of llama.cpp at the
+pinned donor commit above. Apply the retained patch:
+
+    git -C "$HOME/develop/llama-vulkan-polaris-test" apply \
+      "$HOME/develop/Strata-Vulkan-Polaris/engine/vulkan-polaris/patches/llama-imrope-fusion.patch"
+
+The donor HEAD remains at the pinned base commit.
+Do not apply the patch twice.
+CMake verifies the exact tracked donor diff.
+
+Limitations:
+- Fixed tensor geometry and table capacity.
+- Synchronous host-facing Runtime.
+- Host aliasing is not GPU tensor in-place.
+- Coordinate packing is performed on CPU.
+- Upload counters measure explicit application uploads,
+  not independently measured PCIe traffic.
+- Unfused table guard currently aborts on misuse.
+- Fusion must remain enabled for cached-angle execution.
+- Numerical equality against separate Vulkan components
+  does not establish bitwise parity with CUDA/HIP.
+- Full model integration remains pending.
+- Asynchronous native execution contract remains pending.
+- Separate RX 470 hardware validation pending.
+- No full-model throughput claim.
+
+FUSED_IMROPE_ANALYTICAL=PASS
+FUSED_IMROPE_TABLE=PASS
+FUSED_IMROPE_FALLBACK=PASS
+FUSED_IMROPE_STRIDE=PASS
+FUSED_NORM_ROPE_RUNTIME=PASS
+VULKAN_FUSED_NORM_ROPE_MODULE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
