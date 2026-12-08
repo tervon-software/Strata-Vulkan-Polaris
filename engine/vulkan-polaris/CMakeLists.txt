@@ -62,3 +62,8 @@ add_test(NAME strata_vulkan_polaris_iq4_xs_smoke
          COMMAND strata-vulkan-q4-smoke iq4_xs)
 set_tests_properties(strata_vulkan_polaris_iq4_xs_smoke
                      PROPERTIES TIMEOUT 120)
+
+add_test(NAME strata_vulkan_polaris_q8_0_smoke
+         COMMAND strata-vulkan-q4-smoke q8_0)
+set_tests_properties(strata_vulkan_polaris_q8_0_smoke
+                     PROPERTIES TIMEOUT 120)

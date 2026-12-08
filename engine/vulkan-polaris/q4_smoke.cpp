@@ -30,18 +30,21 @@ std::string uppercase(std::string s) {
     return s;
 }
 
-int run(bool q4k, bool iq4xs = false) {
-    const auto strata_type = iq4xs
+int run(bool q4k, bool iq4xs = false, bool q8 = false) {
+    const auto strata_type = q8
+        ? strata::quant::Type::Q8_0 : iq4xs
         ? strata::quant::Type::IQ4_XS : q4k
         ? strata::quant::Type::Q4_K
         : strata::quant::Type::Q4_0;
-    const auto donor_type = iq4xs
+    const auto donor_type = q8
+        ? GGML_TYPE_Q8_0 : iq4xs
         ? GGML_TYPE_IQ4_XS : q4k
         ? GGML_TYPE_Q4_K : GGML_TYPE_Q4_0;
-    const char* format = iq4xs ? "IQ4_XS" : q4k ? "Q4_K" : "Q4_0";
+    const char* format = q8 ? "Q8_0" : iq4xs ? "IQ4_XS" : q4k ? "Q4_K" : "Q4_0";
     const size_t strata_row_bytes = strata::quant::row_bytes(int(strata_type), kCols);
     const size_t donor_row_bytes = ggml_row_size(donor_type, kCols);
-    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t(iq4xs ? (kCols / 256) * 136 :
+    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t(q8 ? (kCols / 32) * 34 :
+            iq4xs ? (kCols / 256) * 136 :
             q4k ? (kCols / 256) * 144 : (kCols / 32) * 18)) {
         std::cerr << "FAIL: incompatible Strata / GGML " << format << " layout\n";
         return 1;
@@ -75,7 +78,25 @@ int run(bool q4k, bool iq4xs = false) {
     }
 
     std::vector<uint8_t> weights(strata_row_bytes * kRows);
-    if (iq4xs) {
+    if (q8) {
+        for (int64_t row = 0; row < kRows; ++row) {
+            for (int64_t block = 0; block < kCols / 32; ++block) {
+                auto* ptr = weights.data()
+                    + row * strata_row_bytes + block * 34;
+
+                // Binary16 scale: 1/128.
+                ptr[0] = 0x00;
+                ptr[1] = 0x20;
+
+                // Signed eight-bit quantized weights.
+                for (int j = 0; j < 32; ++j) {
+                    const int value =
+                        int((row*17 + block*29 + j*37) % 255) - 127;
+                    ptr[2+j] = uint8_t(value);
+                }
+            }
+        }
+    } else if (iq4xs) {
         for (int64_t row = 0; row < kRows; ++row) {
             for (int64_t block = 0; block < kCols / 256; ++block) {
                 auto* ptr = weights.data()
@@ -216,5 +237,7 @@ int main(int argc, char** argv) {
         return run(true);
     if (argc == 2 && std::string(argv[1]) == "iq4_xs")
         return run(false, true);
+    if (argc == 2 && std::string(argv[1]) == "q8_0")
+        return run(false, false, true);
     return 2;
 }
