@@ -22,6 +22,8 @@ struct Compute::Impl {
 
     int64_t experts = 0;
     size_t uploads = 0;
+    size_t slot_writes = 0;
+    size_t slot_write_bytes = 0;
     size_t runs = 0;
     size_t weight_bytes = 0;
 };
@@ -250,6 +252,47 @@ bool Compute::read_slot(
     synchronize(p.backend.get());
 
     return true;
+}
+
+bool Compute::write_slot(
+    size_t slot,
+    std::span<const uint8_t> weights) {
+
+    if (!impl_ || slot >= slot_count() ||
+        weights.size() != slot_bytes())
+        return false;
+
+    auto& p = *impl_;
+
+    if (p.slot_writes ==
+            std::numeric_limits<size_t>::max() ||
+        weights.size() >
+            std::numeric_limits<size_t>::max()
+                - p.slot_write_bytes)
+        return false;
+
+    synchronize(p.backend.get());
+
+    ggml_backend_tensor_set(
+        p.w,
+        weights.data(),
+        slot * slot_bytes(),
+        slot_bytes());
+
+    synchronize(p.backend.get());
+
+    ++p.slot_writes;
+    p.slot_write_bytes += weights.size();
+
+    return true;
+}
+
+size_t Compute::slot_uploads() const {
+    return impl_ ? impl_->slot_writes : 0;
+}
+
+size_t Compute::slot_uploaded_bytes() const {
+    return impl_ ? impl_->slot_write_bytes : 0;
 }
 
 size_t Compute::weight_uploads() const {

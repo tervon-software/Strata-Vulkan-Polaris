@@ -234,6 +234,24 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
               << "INITIAL_SLOT_CONTENTS=BYTE_EXACT\n"
               << "INVALID_SLOT_REJECTED=PASS\n";
 
+
+    std::vector<uint8_t> replacement(slot_bytes);
+
+    if (compute.write_slot(
+            compute.slot_count(), replacement))
+        return 1;
+
+    if (compute.write_slot(
+            0, std::span<const uint8_t>()))
+        return 1;
+
+    if (compute.slot_uploads() != 0 ||
+        compute.slot_uploaded_bytes() != 0 ||
+        !verify_slots())
+        return 1;
+
+    std::cout << "INVALID_SLOT_WRITE_REJECTED=PASS\n";
+
     constexpr int steps = 16;
 
     std::vector<float> input(kCols * tokens);
@@ -247,6 +265,51 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
 
     for (int step = 0; step < steps; ++step) {
 
+        if (moe && step > 0) {
+
+            const size_t slot =
+                size_t(step) % size_t(experts);
+
+            const auto first =
+                weights.begin() + slot * slot_bytes;
+
+            std::copy(
+                first,
+                first + slot_bytes,
+                replacement.begin());
+
+            const size_t block_bytes =
+                q8 ? 34 : iq4xs ? 136 : q4k ? 144 : 18;
+
+            // Change the sign of each finite binary16
+            // primary scale. Quantized layout is unchanged.
+            for (size_t off = 0;
+                 off < slot_bytes;
+                 off += block_bytes)
+                replacement[off + 1] ^= 0x80;
+
+            if (std::equal(
+                    replacement.begin(),
+                    replacement.end(), first))
+                return 1;
+
+            if (!compute.write_slot(slot, replacement)) {
+                std::cerr << "FAIL: slot replacement\n";
+                return 1;
+            }
+
+            std::copy(
+                replacement.begin(),
+                replacement.end(), first);
+
+            // Check every slot, including untouched slots.
+            if (!verify_slots()) {
+                std::cerr << "FAIL: slot isolation\n";
+                return 1;
+            }
+        }
+
+
         for (int64_t j = 0; j < kCols * tokens; ++j)
             input[j] = float(
                 (j * 17 + 3 + step * 11) % 37 - 18)
@@ -258,6 +321,15 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
                     int32_t(
                         (t * 3 + u * 5 + 1 + step)
                         % experts);
+
+
+        // Every replacement must be consumed immediately
+        // by at least one routed computation.
+        if (moe && step > 0) {
+            ids[0] = int32_t(step % experts);
+            if (ids[1] == ids[0])
+                ids[1] = int32_t((ids[0] + 1) % experts);
+        }
 
         for (int64_t t = 0; t < tokens; ++t) {
             for (int64_t u = 0; u < used; ++u) {
@@ -328,6 +400,25 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
         compute.executions() != steps ||
         compute.resident_weight_bytes() != weights.size())
         return 1;
+
+
+    const size_t expected_writes =
+        moe ? size_t(steps - 1) : 0;
+
+    if (compute.slot_uploads() != expected_writes ||
+        compute.slot_uploaded_bytes() !=
+            expected_writes * slot_bytes)
+        return 1;
+
+    std::cout << "SLOT_UPLOADS="
+              << compute.slot_uploads() << "\n"
+              << "SLOT_UPLOADED_BYTES="
+              << compute.slot_uploaded_bytes() << "\n";
+
+    if (moe)
+        std::cout << "SLOT_REPLACEMENT=PASS\n"
+                  << "SLOT_ISOLATION=BYTE_EXACT\n"
+                  << "UPDATED_EXPERT_COMPUTE=PASS\n";
 
     // Reject malformed input without dispatch.
     if (compute.execute(

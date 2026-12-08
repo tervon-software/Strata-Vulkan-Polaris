@@ -41,6 +41,15 @@ public:
         size_t slot,
         std::span<uint8_t> output);
 
+    // Synchronous replacement of one complete weight slot.
+    // The caller publishes residency only after completion.
+    bool write_slot(
+        size_t slot,
+        std::span<const uint8_t> weights);
+
+    size_t slot_uploads() const;
+    size_t slot_uploaded_bytes() const;
+
     size_t weight_uploads() const;
     size_t executions() const;
     size_t resident_weight_bytes() const;

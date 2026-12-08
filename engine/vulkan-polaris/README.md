@@ -344,3 +344,61 @@ Next stage:
 8.2 — Individual expert slot upload and replacement
 without rebuilding the compute graph or re-uploading
 unaffected expert weights.
+
+## Stage 8.2 — Vulkan expert slot replacement — 2026-12-08
+
+- Parent commit: e680063622a77879fc56277baa40cdcf5228c72a
+- Target GPUs: AMD Radeon RX 470 / RX 570
+- Tested GPU: RX 570, RADV POLARIS10
+- Backend: Vulkan
+
+Implementation:
+- Individual expert slot replacement through write_slot().
+- Existing GPU weight tensor and compute graph retained.
+- Bounds and payload-size validation.
+- Synchronous replacement completion.
+- Explicit slot upload and transferred-byte counters.
+- No duplicate GPU weight arena.
+- Original Strata Expert Cache policy unchanged.
+
+Hardware validation:
+- Q4_0: PASS.
+- Q4_K: PASS.
+- IQ4_XS: PASS.
+- Q8_0: PASS.
+- 15 slot replacements per MoE test.
+- 60 slot replacements across four MoE tests.
+- SLOT_REPLACEMENT=PASS.
+- SLOT_ISOLATION=BYTE_EXACT.
+- UPDATED_EXPERT_COMPUTE=PASS.
+- INVALID_SLOT_WRITE_REJECTED=PASS.
+- WEIGHT_UPLOADS=1 per compute session.
+- CTest: 9/9 passed.
+- Failed tests: 0.
+- Total test duration: 0.60 seconds.
+
+Validation evidence:
+- User-reported aggregate CTest result.
+- Individual verbose test output not retained in this report.
+
+Changed implementation files:
+- engine/vulkan-polaris/compute.hpp
+- engine/vulkan-polaris/compute.cpp
+- engine/vulkan-polaris/q4_smoke.cpp
+
+Limitations:
+- Synchronous, externally serialized slot replacement.
+- Fixed-size GPU allocation.
+- Counters measure explicit application uploads,
+  not physical PCIe traffic.
+- Adaptive residency policy is not yet connected.
+- Full model inference is not validated.
+- Separate RX 470 hardware validation is pending.
+
+RESULT=PASS
+
+Next stage:
+8.3 — Adapt the original Strata Expert Cache residency
+policy to the validated Vulkan slot interface.
+Preserve the existing admission, replacement,
+expert ranking and CPU/GPU distribution mechanisms.
