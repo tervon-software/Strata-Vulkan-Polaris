@@ -1122,3 +1122,80 @@ FUSED_IMROPE_STRIDE=PASS
 FUSED_NORM_ROPE_RUNTIME=PASS
 VULKAN_FUSED_NORM_ROPE_MODULE=PASS
 FULL_ENGINE_INTEGRATION=PENDING
+
+## Stage 9.4.1-9.4.3 — Attention donor validation
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10, Wave64.
+Mesa: 26.0.8.
+
+Pinned Vulkan donor:
+5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+
+Parent Strata commit:
+5fcc5166e2eb7096fdba0b1a28f4d6b93b7466d4
+
+9.4.1 — Source audit:
+- Existing SIMT FlashAttention.
+- Indexed KV row addressing.
+- GQA support.
+- Split-K and GPU-side reduction.
+- Existing donor mechanisms retained.
+
+9.4.2 — Hardware validation:
+- Donor FLASH_ATTN_EXT suite: 6050/6050 reported.
+- Unsupported FP8 cases excluded from hardware PASS.
+- Query heads: 24.
+- KV heads: 2.
+- Head dimension: 256.
+- GQA ratio: 12.
+- Indexed KV pool capacity: 16384.
+- Boundary widths:
+  1, 63, 64, 65, 255, 256, 257,
+  2047, 2048, 2049, 2050, 2051.
+- FP16: 36/36 PASS.
+- BF16: 36/36 PASS.
+- Q8_0: 36/36 PASS.
+- Q4_0: 36/36 PASS.
+- Total boundary cases: 144/144 PASS.
+- Exact width 2051: 12/12 PASS.
+- GPU profile records: 144.
+
+9.4.3 — Split-K hardware validation:
+- Indexed KV pool capacity: 8192.
+- Selected width: 2304.
+- Numerical tests: 12/12 PASS.
+- Split-K 4: 4 recorded cases.
+- Split-K 9: 4 recorded cases.
+- Split-K 24: 4 recorded cases.
+- Main Split-K dispatch records: 12.
+- Reduction dispatch records: 12.
+- Temporary diagnostic instrumentation removed.
+- Donor tracked source diff unchanged: PASS.
+- Normal donor build restored: PASS.
+
+Evidence:
+- User-provided hardware execution logs.
+- Numerical test results.
+- Temporary dispatch instrumentation.
+- GPU operation profiling.
+
+Limitations:
+- Donor validation only.
+- Original Strata paged KV layout not integrated.
+- Original INT8 block-64 and K8V4 not integrated.
+- FP8 unsupported by the tested donor path.
+- Donor Q8_0 is not Strata INT8.
+- Slice count is not Split-K count.
+- No full-model throughput claim.
+- RX 470 hardware validation pending.
+- Temporary diagnostic tests not retained as
+  permanent Strata regression tests.
+
+ATTENTION_DONOR_AUDIT=PASS
+ATTENTION_BOUNDARY_VALIDATION=PASS
+ATTENTION_SPLIT_K_DONOR=PASS
+STRATA_QSA_INTEGRATION=PENDING
+
+Next approved stage:
+9.4.4 — Direct paged KV addressing.
