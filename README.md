@@ -251,3 +251,26 @@ All supporters and how to support Strata: [SUPPORTERS.md](SUPPORTERS.md)
 
 **Sponsorships, hardware partnerships or collaborations:** [niko.veit@outlook.com](mailto:niko.veit@outlook.com).
 
+## AMD Polaris — RX 470 / RX 570 Vulkan support
+
+This fork targets AMD Radeon RX 470 and RX 570
+(Polaris, gfx803) through Vulkan / Mesa RADV.
+
+The experimental Vulkan Runtime supports Polaris
+architecture detection without requiring the RX 570
+commercial device name or ROCm.
+
+Hardware validation on RX 570 8 GB:
+- Vulkan Runtime: PASS.
+- Q4_0, Q4_K, IQ4_XS, Q8_0: PASS.
+- MUL_MAT and MoE MUL_MAT_ID: PASS.
+- RAM/VRAM memory transfer: byte-exact.
+- Hardware tests: 9/9 PASS.
+
+RX 470 shares the target compute architecture.
+Separate RX 470 hardware validation is pending.
+
+Full Strata inference integration is in development.
+
+[Polaris development log](engine/vulkan-polaris/README.md)
+

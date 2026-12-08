@@ -1,4 +1,4 @@
-# Experimental Polaris Vulkan module — Q4_0 smoke test
+# Experimental Polaris Vulkan Runtime and compute validation
 
 Status: **HARDWARE-TESTED, PASS**. Branch: `work/vulkan-polaris`.
 
@@ -176,3 +176,57 @@ Preserve existing Strata mechanisms:
 
 CUDA-specific memory operations require Vulkan adaptation.
 Do not replace Strata's existing expert-cache policy.
+
+## Vulkan Runtime hardware validation — 2026-12-08
+
+- Parent commit: 72189212e2ca6a89109e4213e27974528e5ab242
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- Target architecture: AMD Polaris, gfx803
+- Target GPUs: Radeon RX 470 and RX 570
+- Tested GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+- ROCm: not required
+- Wavefront: 64
+- VRAM_TOTAL=8589934592
+- VRAM_FREE=7631855616
+- TRANSFER_BYTES=16777216
+- ALLOCATION_RELEASE=PASS
+- RAM_VRAM_RAM=BYTE_EXACT
+- SYNCHRONIZATION=PASS
+- VULKAN_RUNTIME=PASS
+
+Regression results:
+- MUL_MAT: 4/4 PASS
+- MoE MUL_MAT_ID: 4/4 PASS
+- MAX_ABS_ERROR=0 for all compute tests
+- CTest: 9/9 passed
+- Total test duration: 0.47 seconds
+
+Implementation:
+- Shared strata_vulkan_runtime library.
+- Polaris architecture-name detection.
+- Vulkan backend initialization.
+- Device memory information.
+- Buffer allocation and release.
+- Memory transfer and synchronization validation.
+- Existing compute tests use the shared Runtime.
+
+Changed implementation files:
+- engine/vulkan-polaris/runtime.hpp
+- engine/vulkan-polaris/runtime.cpp
+- engine/vulkan-polaris/runtime_smoke.cpp
+- engine/vulkan-polaris/q4_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+Limitations:
+- RX 470 separate hardware validation pending.
+- Device selection uses RADV architecture descriptions.
+- Asynchronous streams and events are not implemented.
+- Expert Cache integration is not implemented.
+- Full model inference is not validated.
+- Existing Strata inference backends remain unchanged.
+
+RESULT=PASS
+
+Next stage: integrate the validated compute operations
+through the shared Vulkan Runtime.

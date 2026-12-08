@@ -1,0 +1,101 @@
+#include "runtime.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <iostream>
+#include <mutex>
+#include <string>
+
+namespace strata::vulkan {
+
+static std::string uppercase(std::string s) {
+    for (char& ch : s)
+        ch = char(std::toupper(
+            static_cast<unsigned char>(ch)));
+    return s;
+}
+
+ggml_backend_dev_t find_polaris() {
+    static std::once_flag initialized;
+
+    std::call_once(initialized, [] {
+        ggml_backend_load_all();
+    });
+
+    for (size_t i = 0;
+         i < ggml_backend_dev_count(); ++i) {
+
+        auto* dev = ggml_backend_dev_get(i);
+
+        if (!dev ||
+            ggml_backend_dev_type(dev) !=
+                GGML_BACKEND_DEVICE_TYPE_GPU)
+            continue;
+
+        auto* reg = ggml_backend_dev_backend_reg(dev);
+
+        if (!reg) continue;
+
+        const auto backend =
+            uppercase(ggml_backend_reg_name(reg));
+
+        if (backend.find("VULKAN") ==
+            std::string::npos)
+            continue;
+
+        const char* description =
+            ggml_backend_dev_description(dev);
+
+        const auto name =
+            uppercase(description ? description : "");
+
+        if (name.find("POLARIS10") == std::string::npos &&
+            name.find("POLARIS20") == std::string::npos &&
+            name.find("ELLESMERE") == std::string::npos)
+            continue;
+
+        std::cout << "GPU=" << description << "\n"
+                  << "BACKEND=" << backend << "\n";
+
+        return dev;
+    }
+
+    return nullptr;
+}
+
+Backend open(ggml_backend_dev_t device) {
+    return Backend(
+        device ? ggml_backend_dev_init(device, nullptr)
+               : nullptr,
+        &ggml_backend_free);
+}
+
+Buffer allocate(ggml_backend_t backend, size_t bytes) {
+    return Buffer(
+        backend && bytes
+            ? ggml_backend_alloc_buffer(backend, bytes)
+            : nullptr,
+        &ggml_backend_buffer_free);
+}
+
+bool memory_info(ggml_backend_dev_t device,
+                 size_t& free_bytes,
+                 size_t& total_bytes) {
+    free_bytes = 0;
+    total_bytes = 0;
+
+    if (!device) return false;
+
+    ggml_backend_dev_memory(
+        device, &free_bytes, &total_bytes);
+
+    return total_bytes > 0 &&
+           free_bytes <= total_bytes;
+}
+
+void synchronize(ggml_backend_t backend) {
+    if (backend)
+        ggml_backend_synchronize(backend);
+}
+
+}

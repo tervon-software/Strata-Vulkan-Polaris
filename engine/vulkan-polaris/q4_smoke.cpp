@@ -1,3 +1,4 @@
+#include "runtime.hpp"
 // Isolated Vulkan Q4_0 smoke test for Strata. The donor provides the Vulkan
 // dispatch; Strata's own dequantizer is the independent CPU reference.
 // This does not alter Strata's graph, scheduling, cache, or model execution.
@@ -22,13 +23,6 @@ constexpr int64_t kCols = 512;
 constexpr int64_t kRows = 128;
 constexpr float kAbsoluteTolerance = 3.0e-3f;
 constexpr float kRelativeTolerance = 1.0e-3f;
-
-std::string uppercase(std::string s) {
-    for (char & ch : s) {
-        if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
-    }
-    return s;
-}
 
 int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
     const int64_t experts = moe ? 8 : 1;
@@ -55,28 +49,14 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
         return 1;
     }
 
-    ggml_backend_load_all();
-    ggml_backend_dev_t selected = nullptr;
-    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
-        auto * dev = ggml_backend_dev_get(i);
-        if (!dev || ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_GPU) continue;
-        auto * reg = ggml_backend_dev_backend_reg(dev);
-        const std::string reg_name = reg ? uppercase(ggml_backend_reg_name(reg)) : "";
-        const char * description = ggml_backend_dev_description(dev);
-        const std::string device_description = description ? description : "";
-        if (reg_name.find("VULKAN") == std::string::npos) continue;
-        if (device_description.find("RX 570") == std::string::npos) continue;
-        selected = dev;
-        std::cout << "GPU=" << device_description << "\nBACKEND=" << reg_name << "\n";
-        break;
-    }
+    auto* selected = strata::vulkan::find_polaris();
+
     if (!selected) {
-        std::cerr << "FAIL: AMD RX 570 Vulkan device not detected (no CPU/llvmpipe fallback)\n";
+        std::cerr << "FAIL: Polaris Vulkan GPU not found\n";
         return 1;
     }
 
-    using backend_ptr = std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)>;
-    backend_ptr backend(ggml_backend_dev_init(selected, nullptr), &ggml_backend_free);
+    auto backend = strata::vulkan::open(selected);
     if (!backend) {
         std::cerr << "FAIL: could not initialize Vulkan backend\n";
         return 1;

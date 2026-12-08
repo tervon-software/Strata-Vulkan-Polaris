@@ -45,9 +45,22 @@ set(STRATA_BUILD_TESTS OFF)
 include("${STRATA_ENGINE_ROOT}/cmake/backends/quant.cmake")
 strata_quant_layer()
 
+
+add_library(strata_vulkan_runtime STATIC runtime.cpp)
+
+target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
+
+target_include_directories(strata_vulkan_runtime PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+
+add_executable(strata-vulkan-runtime-smoke runtime_smoke.cpp)
+
+target_link_libraries(strata-vulkan-runtime-smoke PRIVATE
+    strata_vulkan_runtime)
+
 add_executable(strata-vulkan-q4-smoke q4_smoke.cpp)
 target_include_directories(strata-vulkan-q4-smoke PRIVATE "${STRATA_ENGINE_ROOT}/include")
-target_link_libraries(strata-vulkan-q4-smoke PRIVATE ggml strata_quant)
+target_link_libraries(strata-vulkan-q4-smoke PRIVATE strata_vulkan_runtime strata_quant)
 
 enable_testing()
 add_test(NAME strata_vulkan_polaris_q4_0_smoke COMMAND strata-vulkan-q4-smoke)
@@ -74,3 +87,9 @@ foreach(fmt q4_0 q4_k iq4_xs q8_0)
   set_tests_properties(strata_vulkan_polaris_moe_${fmt}
                        PROPERTIES TIMEOUT 120)
 endforeach()
+
+add_test(NAME strata_vulkan_polaris_runtime
+         COMMAND strata-vulkan-runtime-smoke)
+
+set_tests_properties(strata_vulkan_polaris_runtime
+                     PROPERTIES TIMEOUT 120)
