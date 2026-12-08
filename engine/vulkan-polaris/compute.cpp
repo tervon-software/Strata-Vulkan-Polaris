@@ -219,6 +219,39 @@ bool Compute::execute(
     return true;
 }
 
+size_t Compute::slot_count() const {
+    return impl_ ? size_t(impl_->experts) : 0;
+}
+
+size_t Compute::slot_bytes() const {
+    return impl_
+        ? impl_->weight_bytes / size_t(impl_->experts)
+        : 0;
+}
+
+bool Compute::read_slot(
+    size_t slot,
+    std::span<uint8_t> output) {
+
+    if (!impl_ || slot >= slot_count() ||
+        output.size() != slot_bytes())
+        return false;
+
+    auto& p = *impl_;
+
+    synchronize(p.backend.get());
+
+    ggml_backend_tensor_get(
+        p.w,
+        output.data(),
+        slot * slot_bytes(),
+        slot_bytes());
+
+    synchronize(p.backend.get());
+
+    return true;
+}
+
 size_t Compute::weight_uploads() const {
     return impl_ ? impl_->uploads : 0;
 }

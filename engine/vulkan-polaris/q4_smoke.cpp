@@ -163,6 +163,77 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
         return 1;
     }
 
+
+    const size_t slot_bytes =
+        weights.size() / size_t(experts);
+
+    if (compute.slot_count() != size_t(experts) ||
+        compute.slot_bytes() != slot_bytes)
+        return 1;
+
+    std::vector<uint8_t> slot_data(slot_bytes);
+
+    auto verify_slots = [&]() -> bool {
+        for (size_t slot = 0;
+             slot < compute.slot_count(); ++slot) {
+
+            if (!compute.read_slot(slot, slot_data))
+                return false;
+
+            const auto begin =
+                weights.begin() + slot * slot_bytes;
+
+            if (!std::equal(
+                    slot_data.begin(),
+                    slot_data.end(),
+                    begin))
+                return false;
+        }
+        return true;
+    };
+
+    if (!verify_slots()) {
+        std::cerr << "FAIL: initial slot contents\n";
+        return 1;
+    }
+
+    if (compute.read_slot(
+            compute.slot_count(), slot_data))
+        return 1;
+
+    if (compute.read_slot(
+            0, std::span<uint8_t>()))
+        return 1;
+
+    if (moe) {
+        for (size_t a = 0; a < size_t(experts); ++a) {
+            for (size_t b = a + 1;
+                 b < size_t(experts); ++b) {
+
+                const auto first =
+                    weights.begin() + a * slot_bytes;
+
+                const auto second =
+                    weights.begin() + b * slot_bytes;
+
+                if (std::equal(
+                        first, first + slot_bytes, second)) {
+                    std::cerr << "FAIL: identical experts\n";
+                    return 1;
+                }
+            }
+        }
+
+        std::cout << "DISTINCT_EXPERTS=PASS\n";
+    }
+
+    std::cout << "SLOT_COUNT="
+              << compute.slot_count() << "\n"
+              << "SLOT_BYTES="
+              << compute.slot_bytes() << "\n"
+              << "INITIAL_SLOT_CONTENTS=BYTE_EXACT\n"
+              << "INVALID_SLOT_REJECTED=PASS\n";
+
     constexpr int steps = 16;
 
     std::vector<float> input(kCols * tokens);
@@ -243,6 +314,15 @@ int run(bool q4k, bool iq4xs = false, bool q8 = false, bool moe = false) {
             max_abs = std::max(max_abs, delta);
         }
     }
+
+
+    if (!verify_slots()) {
+        std::cerr << "FAIL: slot contents after compute\n";
+        return 1;
+    }
+
+    std::cout << "FINAL_SLOT_CONTENTS=BYTE_EXACT\n"
+              << "SLOT_STORAGE=PASS\n";
 
     if (compute.weight_uploads() != 1 ||
         compute.executions() != steps ||

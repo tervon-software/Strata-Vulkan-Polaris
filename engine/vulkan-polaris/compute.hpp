@@ -33,6 +33,14 @@ public:
         std::span<const int32_t> ids,
         std::span<float> output);
 
+    // Fixed-size expert slots in the existing GPU weight tensor.
+    size_t slot_count() const;
+    size_t slot_bytes() const;
+
+    bool read_slot(
+        size_t slot,
+        std::span<uint8_t> output);
+
     size_t weight_uploads() const;
     size_t executions() const;
     size_t resident_weight_bytes() const;

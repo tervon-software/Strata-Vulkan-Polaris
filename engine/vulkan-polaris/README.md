@@ -299,3 +299,48 @@ mechanisms to the validated Vulkan compute interface.
 
 Preserve the original expert selection, profiling,
 replacement policy and CPU/GPU workload distribution.
+
+## Stage 8.1 — Vulkan expert slot storage — 2026-12-08
+
+- Parent commit: c369de8704990eddf2502224cae12e291c48a952
+- Target GPUs: AMD Radeon RX 470 / RX 570
+- Tested GPU: RX 570, RADV POLARIS10
+- Backend: Vulkan
+
+Implementation:
+- Expert slot addressing within the existing GPU weight tensor.
+- Fixed-size slot capacity reporting.
+- Bounds-checked slot readback.
+- No duplicate GPU weight arena.
+- Existing compute graph retained.
+- Original Strata Expert Cache policy unchanged.
+
+Hardware validation:
+- Slot count and capacity: PASS.
+- Initial slot contents: BYTE_EXACT.
+- Final slot contents: BYTE_EXACT.
+- Distinct expert weights: PASS.
+- Invalid slot rejection: PASS.
+- Persistent weight reuse: PASS.
+- CTest: 9/9 passed.
+- Failed tests: 0.
+- Total test duration: 0.56 seconds.
+
+Changed implementation files:
+- engine/vulkan-polaris/compute.hpp
+- engine/vulkan-polaris/compute.cpp
+- engine/vulkan-polaris/q4_smoke.cpp
+
+Limitations:
+- Fixed-size homogeneous expert matrix slots.
+- Slot readback is for validation, not the token path.
+- Individual slot replacement is not implemented.
+- Original Expert Cache integration is pending.
+- Full model inference is not validated.
+
+RESULT=PASS
+
+Next stage:
+8.2 — Individual expert slot upload and replacement
+without rebuilding the compute graph or re-uploading
+unaffected expert weights.
