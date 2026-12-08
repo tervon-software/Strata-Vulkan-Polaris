@@ -688,3 +688,83 @@ Limitations:
 
 VULKAN_RMSNORM_MODULE=PASS
 FULL_ENGINE_INTEGRATION=PENDING
+
+## Stage 9.3.1 — Vulkan Basic RoPE — 2026-12-08
+
+Parent commit:
+14f5bde218bb9ce8a7c570b4f1bdc05824e439ce
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+Vulkan donor: llama.cpp 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+Implementation:
+- Reusable FP32 RoPE component.
+- Existing Vulkan runtime reused.
+- NORMAL adjacent-pair rotation.
+- NEOX split-half rotation.
+- Partial rotary dimensions.
+- Persistent computation graph.
+- Dynamic device position tensor.
+- Existing CUDA/HIP/Metal/SYCL sources unchanged.
+
+Hardware validation:
+- Rotation modes: 2.
+- Tensor geometries: 7.
+- Initial position variants: 6.
+- Total combinations: 84.
+- Head dimensions: 64, 128, 256.
+- Rotary dimensions: 64, 128.
+- Frequency bases: 1e4, 1e7.
+- Initial positions: 0, 7, 4096, 32768,
+  262144, 1000000.
+- Pair length relative error below 1e-5.
+- Unrotated tail: BYTE_EXACT.
+- Host buffer aliasing: BYTE_EXACT.
+- Dynamic positions: PASS.
+- Persistent graph replay: PASS.
+- Invalid arguments rejected: PASS.
+
+Results:
+- Build: PASS.
+- NORMAL RoPE: PASS.
+- NEOX RoPE: PASS.
+- Partial RoPE: PASS.
+- Dedicated RoPE test: PASS.
+- Full regression: 24/24 PASS.
+- Failed tests: 0.
+- Full regression duration: 5.08 seconds.
+
+Evidence:
+- User-reported aggregate CTest result.
+- Individual criteria derived from passing assertions.
+- Actual maximum numerical error not supplied.
+
+Changed files:
+- engine/vulkan-polaris/rope.hpp
+- engine/vulkan-polaris/rope.cpp
+- engine/vulkan-polaris/rope_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Analytical RoPE only.
+- Original Strata FP64 angle table parity pending.
+- Additional long-position tolerances are
+  interpolated test budgets, not original
+  Strata acceptance thresholds.
+- Fixed tensor geometry per component.
+- Synchronous host-facing execution.
+- GPU tensor in-place not validated.
+- Linear and YaRN scaling pending.
+- Native IMRoPE and MRoPE pending.
+- Fused RMSNorm and RoPE pending.
+- Full model integration pending.
+- Separate RX 470 hardware validation pending.
+
+VULKAN_BASIC_ROPE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next approved stage:
+9.3.2 — Original Strata angle tables,
+Linear scaling and YaRN.

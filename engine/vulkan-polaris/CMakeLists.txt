@@ -49,7 +49,8 @@ strata_quant_layer()
 add_library(strata_vulkan_runtime STATIC
     runtime.cpp
     compute.cpp
-    rms_norm.cpp)
+    rms_norm.cpp
+    rope.cpp)
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 
@@ -189,4 +190,19 @@ add_test(
 
 set_tests_properties(
     strata_vulkan_polaris_rms_norm
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-rope-smoke
+    rope_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-rope-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_rope
+    COMMAND strata-vulkan-rope-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_rope
     PROPERTIES TIMEOUT 600)
