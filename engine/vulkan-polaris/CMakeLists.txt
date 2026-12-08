@@ -48,7 +48,8 @@ strata_quant_layer()
 
 add_library(strata_vulkan_runtime STATIC
     runtime.cpp
-    compute.cpp)
+    compute.cpp
+    rms_norm.cpp)
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 
@@ -174,3 +175,18 @@ foreach(fmt q4_0 q4_k iq4_xs q8_0)
     strata_vulkan_polaris_stress_${fmt}
     PROPERTIES TIMEOUT 300)
 endforeach()
+
+add_executable(strata-vulkan-rms-norm-smoke
+    rms_norm_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-rms-norm-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_rms_norm
+    COMMAND strata-vulkan-rms-norm-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_rms_norm
+    PROPERTIES TIMEOUT 600)

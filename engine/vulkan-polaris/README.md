@@ -616,3 +616,75 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next approved stage:
 Integration of remaining model computation operations.
+
+## Stage 9.2 — Vulkan RMSNorm — 2026-12-08
+
+Parent commit:
+c006e1e29fb2a20a7a3bc0fdaefbe3e6eefda618
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+Subgroup width: 64.
+Vulkan donor: llama.cpp 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+Implementation:
+- Reusable FP32 RMSNorm component.
+- Existing Vulkan runtime reused.
+- Persistent computation graph.
+- Normalization weights uploaded during initialization.
+- Unweighted normalization.
+- Shared gamma weights.
+- Per-row gamma weights with token broadcasting.
+- GPU normalization and multiplication in one graph.
+- No intermediate host transfers between operations.
+- Existing CUDA/HIP/Metal/SYCL sources unchanged.
+
+Hardware validation:
+- Tensor widths: 32 through 16384.
+- Width variants: 19.
+- Row counts: 1, 5, 9.
+- Input scales: 0.001, 1, 300.
+- Epsilon: 1e-5.
+- Numerical reference: CPU FP64.
+- Relative tolerance: 1e-5.
+- Total RMSNorm cases: 513.
+- Verified numerical values: 11811150.
+- Maximum absolute error: 1.51693e-06.
+- Row independence checks: 4275.
+- Host alias checks: 513.
+
+Results:
+- Build: PASS.
+- Unweighted RMSNorm: PASS.
+- Shared gamma: PASS.
+- Per-row gamma: PASS.
+- Multi-token RMSNorm: PASS.
+- Row independence: BYTE_EXACT.
+- Host in-place: BYTE_EXACT.
+- Invalid arguments rejected: PASS.
+- Dedicated RMSNorm test: PASS, 2.91 seconds.
+- Full regression: 23/23 PASS.
+- Failed tests: 0.
+- Full regression duration: 4.85 seconds.
+
+Evidence:
+- User-provided verbose hardware test and regression log.
+
+Changed files:
+- engine/vulkan-polaris/rms_norm.hpp
+- engine/vulkan-polaris/rms_norm.cpp
+- engine/vulkan-polaris/rms_norm_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Fixed tensor shape per initialized component.
+- Synchronous host-facing execution.
+- Host buffer aliasing tested, not GPU tensor in-place.
+- Asynchronous Strata execution contract pending.
+- Full model graph integration pending.
+- Separate RX 470 hardware validation pending.
+- No inference throughput claim.
+
+VULKAN_RMSNORM_MODULE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
