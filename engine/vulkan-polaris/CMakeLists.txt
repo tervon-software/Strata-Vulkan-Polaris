@@ -223,3 +223,48 @@ add_test(
 set_tests_properties(
     strata_vulkan_polaris_rope_table
     PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-imrope-smoke
+    imrope_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-imrope-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_imrope
+    COMMAND strata-vulkan-imrope-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_imrope
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-imrope-table-smoke
+    imrope_table_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-imrope-table-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_imrope_table
+    COMMAND strata-vulkan-imrope-table-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_imrope_table
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-imrope-fallback-smoke
+    imrope_fallback_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-imrope-fallback-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_imrope_fallback
+    COMMAND strata-vulkan-imrope-fallback-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_imrope_fallback
+    PROPERTIES TIMEOUT 600)

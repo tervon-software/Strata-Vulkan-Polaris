@@ -857,3 +857,128 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next approved stage:
 9.3.3 — Native IMRoPE and MRoPE.
+
+## Stage 9.3.3 — Native IMRoPE and MRoPE — 2026-12-08
+
+Parent commit:
+2949cf008c782d6861f6a22ce54efdfbde5f31ed
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+Vulkan donor: llama.cpp 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+Implementation:
+- Existing Rope and RopeTable components extended.
+- Analytical IMRoPE using ggml_rope_multi.
+- Original Strata sections 11/11/10/0.
+- Original pair-to-coordinate mapping: pair modulo 3.
+- Text and multimodal T/H/W coordinates.
+- FP32, head dimensions 128 and 256.
+- 64 rotary channels, 32 rotary pairs.
+- None, Linear and YaRN scaling.
+- Original FP64-generated angle tables reused.
+- Persistent cosine and sine tables in VRAM.
+- Three constant coordinate selection masks.
+- No duplication of angle tables.
+- Analytical fallback outside table capacity.
+- Pair-level selection for mixed coordinates.
+- Lazy initialization of analytical fallback.
+- Existing NORMAL and NEOX interfaces preserved.
+- Existing CUDA/HIP/Metal/SYCL sources unchanged.
+
+Hardware validation:
+
+9.3.3.1 — Vulkan donor:
+- ROPE backend tests: 710/710 PASS.
+
+9.3.3.2 — Analytical IMRoPE:
+- Numerical cases: 180.
+- Graph executions: 360.
+- Text IMRoPE: PASS.
+- Multimodal IMRoPE: PASS.
+- None, Linear and YaRN: PASS.
+- Unrotated channels: BYTE_EXACT.
+- Host aliasing: BYTE_EXACT.
+- Full regression: 26/26 PASS.
+- Duration: 12.71 seconds.
+
+9.3.3.3 — Table IMRoPE:
+- Component configurations: 18.
+- Numerical cases: 576.
+- Graph executions: 1152.
+- Original angle tables: BYTE_EXACT.
+- Persistent table reuse: PASS.
+- Explicit cosine/sine uploads: 2 per component.
+- Constant masks: 384 bytes per component.
+- Text and multimodal rotation: PASS.
+- Unrotated channels: BYTE_EXACT.
+- Host aliasing: BYTE_EXACT.
+- Full regression: 27/27 PASS.
+- Duration: 14.33 seconds.
+
+9.3.3.4 — Analytical fallback:
+- Component configurations: 18.
+- Integrated cases: 2304.
+- All eight T/H/W availability combinations.
+- All cached: PASS.
+- All analytical: PASS.
+- Mixed coordinates: PASS.
+- Pair-level result selection: BYTE_EXACT.
+- Table boundary 4095/4096: PASS.
+- Positions up to 262144: PASS.
+- Table contents unchanged: BYTE_EXACT.
+- No repeated angle table uploads.
+- Host aliasing: BYTE_EXACT.
+- Invalid positions rejected: PASS.
+
+9.3.3.5 — Integrated validation:
+- Build: PASS.
+- Full regression: 28/28 PASS.
+- Failed tests: 0.
+- Duration: 17.31 seconds.
+- Integrated fallback test covers both components.
+
+Evidence:
+- User-reported aggregate CTest results.
+- Individual criteria derived from passing assertions.
+- Actual maximum numerical errors not supplied.
+
+Changed files:
+- engine/vulkan-polaris/rope.hpp
+- engine/vulkan-polaris/rope.cpp
+- engine/vulkan-polaris/rope_table.hpp
+- engine/vulkan-polaris/rope_table.cpp
+- engine/vulkan-polaris/imrope_smoke.cpp
+- engine/vulkan-polaris/imrope_table_smoke.cpp
+- engine/vulkan-polaris/imrope_fallback_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Fixed tensor geometry and table capacity.
+- Synchronous host-facing execution.
+- Coordinate packing performed on CPU.
+- Mixed fallback uses two GPU computations
+  and CPU-side pair selection.
+- Temporary host buffers required for mixed fallback.
+- Analytical fallback graph initialized on demand.
+- No dedicated fused Vulkan shader.
+- GPU tensor in-place not validated.
+- Pair-level BYTE_EXACT means exact selection
+  of previously validated component outputs,
+  not bitwise parity with original CUDA kernels.
+- Analytical numerical tolerances are specific
+  to the current module tests.
+- Table upload counters exclude constant masks.
+- Throughput and transfer overhead not measured.
+- Full engine integration pending.
+- Separate RX 470 hardware validation pending.
+
+VULKAN_ANALYTICAL_IMROPE=PASS
+VULKAN_TABLE_IMROPE=PASS
+VULKAN_IMROPE_FALLBACK=PASS
+VULKAN_IMROPE_MODULE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next approved stage:
+9.3.4 — Fused RMSNorm and RoPE.

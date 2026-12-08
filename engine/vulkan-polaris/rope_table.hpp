@@ -23,10 +23,28 @@ public:
         int max_pos,
         const kernels::RopeScaling& scaling);
 
+    bool initialize_imrope(
+        int head_dim,
+        int rows,
+        int max_pos,
+        const kernels::RopeScaling& scaling);
+
+    bool execute_imrope(
+        std::span<const float> input,
+        std::span<const int32_t> positions_thw,
+        std::span<float> output);
+
     bool execute(
         std::span<const float> input,
         std::span<const int32_t> positions,
         std::span<float> output);
+
+    bool execute_imrope_fallback(
+        std::span<const float> input,
+        std::span<const int32_t> positions_thw,
+        std::span<float> output);
+
+    size_t fallback_executions() const;
 
     bool read_tables(
         std::span<float> cos_values,
@@ -37,6 +55,14 @@ public:
     size_t executions() const;
 
 private:
+    bool initialize_internal(
+        int head_dim,
+        int n_rot,
+        int rows,
+        int max_pos,
+        const kernels::RopeScaling& scaling,
+        bool imrope);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

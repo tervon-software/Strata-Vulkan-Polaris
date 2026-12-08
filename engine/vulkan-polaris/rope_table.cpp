@@ -1,9 +1,11 @@
 #include "rope_table.hpp"
+#include "rope.hpp"
 #include "runtime.hpp"
 #include "ggml-alloc.h"
 #include "strata/kernels/rope_table_math.hpp"
 
 #include <algorithm>
+#include <array>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -25,6 +27,16 @@ struct RopeTable::Impl {
     ggml_tensor* output = nullptr;
     ggml_cgraph* graph = nullptr;
 
+    std::unique_ptr<Rope> analytical;
+    kernels::RopeScaling scaling;
+    int head_dim = 0;
+    size_t fallback_runs = 0;
+
+    bool imrope = false;
+    int rows = 0;
+
+    std::array<ggml_tensor*,3> masks{};
+
     int max_pos = 0;
     size_t bytes = 0;
     size_t uploads = 0;
@@ -40,6 +52,34 @@ bool RopeTable::initialize(
     int rows,
     int max_pos,
     const kernels::RopeScaling& scaling) {
+
+    return initialize_internal(
+        head_dim, n_rot, rows,
+        max_pos, scaling, false);
+}
+
+bool RopeTable::initialize_imrope(
+    int head_dim,
+    int rows,
+    int max_pos,
+    const kernels::RopeScaling& scaling) {
+
+    if ((head_dim != 128 && head_dim != 256) ||
+        rows < 1 || rows > 65535)
+        return false;
+
+    return initialize_internal(
+        head_dim, 64, rows,
+        max_pos, scaling, true);
+}
+
+bool RopeTable::initialize_internal(
+    int head_dim,
+    int n_rot,
+    int rows,
+    int max_pos,
+    const kernels::RopeScaling& scaling,
+    bool imrope) {
 
     if (impl_ ||
         head_dim <= 0 ||
@@ -83,6 +123,11 @@ bool RopeTable::initialize(
     if (!p->backend)
         return false;
 
+    p->head_dim = head_dim;
+    p->scaling = scaling;
+
+    p->imrope = imrope;
+    p->rows = rows;
     p->max_pos = max_pos;
 
     ggml_init_params params{};
@@ -100,7 +145,8 @@ bool RopeTable::initialize(
         ctx, GGML_TYPE_F32, head_dim, rows);
 
     p->positions = ggml_new_tensor_1d(
-        ctx, GGML_TYPE_I32, rows);
+        ctx, GGML_TYPE_I32,
+        int64_t(rows)*(imrope ? 3 : 1));
 
     p->cos_table = ggml_new_tensor_2d(
         ctx, GGML_TYPE_F32, half, max_pos);
@@ -113,11 +159,71 @@ bool RopeTable::initialize(
     ggml_set_input(p->cos_table);
     ggml_set_input(p->sin_table);
 
-    auto* c = ggml_get_rows(
-        ctx, p->cos_table, p->positions);
+    ggml_tensor* c = nullptr;
+    ggml_tensor* s = nullptr;
 
-    auto* s = ggml_get_rows(
-        ctx, p->sin_table, p->positions);
+    if (!imrope) {
+        c = ggml_get_rows(
+            ctx, p->cos_table, p->positions);
+
+        s = ggml_get_rows(
+            ctx, p->sin_table, p->positions);
+    } else {
+        for (int axis=0; axis<3; ++axis) {
+            p->masks[axis] =
+                ggml_new_tensor_2d(
+                    ctx, GGML_TYPE_F32,
+                    half, 1);
+
+            ggml_set_input(p->masks[axis]);
+        }
+
+        auto select_angles =
+            [&](ggml_tensor* table)
+                -> ggml_tensor* {
+
+            ggml_tensor* result = nullptr;
+
+            for (int axis=0; axis<3; ++axis) {
+                auto* indices = ggml_view_1d(
+                    ctx, p->positions, rows,
+                    size_t(axis)*rows*
+                    sizeof(int32_t));
+
+                auto* selected = ggml_get_rows(
+                    ctx, table, indices);
+
+                auto* masked = ggml_mul(
+                    ctx, selected,
+                    p->masks[axis]);
+
+                if (!ggml_backend_dev_supports_op(
+                        device, selected) ||
+                    !ggml_backend_dev_supports_op(
+                        device, masked))
+                    return nullptr;
+
+                if (!result) {
+                    result = masked;
+                } else {
+                    result = ggml_add(
+                        ctx, result, masked);
+
+                    if (!ggml_backend_dev_supports_op(
+                            device, result))
+                        return nullptr;
+                }
+            }
+
+            return result;
+        };
+
+        c = select_angles(p->cos_table);
+        s = select_angles(p->sin_table);
+
+        if (!c || !s)
+            return false;
+    }
 
     const size_t stride =
         p->input->nb[1];
@@ -218,12 +324,59 @@ bool RopeTable::initialize(
 
     synchronize(p->backend.get());
 
+    if (imrope) {
+        std::vector<float> mask(half);
+
+        for (int axis=0; axis<3; ++axis) {
+            for (int j=0; j<half; ++j)
+                mask[j] =
+                    j%3 == axis ? 1.0f : 0.0f;
+
+            ggml_backend_tensor_set(
+                p->masks[axis],
+                mask.data(), 0,
+                mask.size()*sizeof(float));
+        }
+
+        synchronize(p->backend.get());
+    }
+
     p->bytes = 2*bytes;
     p->uploads = 2;
 
     impl_ = std::move(p);
 
     return true;
+}
+
+bool RopeTable::execute_imrope(
+    std::span<const float> input,
+    std::span<const int32_t> positions_thw,
+    std::span<float> output) {
+
+    if (!impl_ || !impl_->imrope)
+        return false;
+
+    const size_t rows = impl_->rows;
+
+    if (positions_thw.size() != rows*3)
+        return false;
+
+    std::vector<int32_t> packed(rows*3);
+
+    for (size_t r=0; r<rows; ++r) {
+        for (size_t axis=0; axis<3; ++axis) {
+            const int32_t v =
+                positions_thw[r*3+axis];
+
+            if (v < 0 || v >= impl_->max_pos)
+                return false;
+
+            packed[axis*rows+r] = v;
+        }
+    }
+
+    return execute(input, packed, output);
 }
 
 bool RopeTable::execute(
@@ -273,6 +426,112 @@ bool RopeTable::execute(
     ++p.runs;
 
     return true;
+}
+
+bool RopeTable::execute_imrope_fallback(
+    std::span<const float> input,
+    std::span<const int32_t> positions_thw,
+    std::span<float> output) {
+
+    if (!impl_ || !impl_->imrope)
+        return false;
+
+    auto& p = *impl_;
+
+    const size_t rows = p.rows;
+    const size_t dim = p.head_dim;
+
+    if (positions_thw.size() != rows*3 ||
+        input.size() != rows*dim ||
+        output.size() != rows*dim)
+        return false;
+
+    bool need_table = false;
+    bool need_analytical = false;
+
+    for (int32_t pos : positions_thw) {
+        if (pos < 0)
+            return false;
+
+        if (pos < p.max_pos)
+            need_table = true;
+        else
+            need_analytical = true;
+    }
+
+    // Fast path: all positions are cached.
+    if (!need_analytical)
+        return execute_imrope(
+            input, positions_thw, output);
+
+    // Allocate the analytical graph only when needed.
+    if (!p.analytical) {
+        auto analytical = std::make_unique<Rope>();
+
+        if (!analytical->initialize_imrope(
+                p.head_dim, p.rows, p.scaling))
+            return false;
+
+        p.analytical = std::move(analytical);
+    }
+
+    // All coordinates are outside the table.
+    if (!need_table) {
+        if (!p.analytical->execute_imrope(
+                input, positions_thw, output))
+            return false;
+
+        ++p.fallback_runs;
+        return true;
+    }
+
+    // Mixed coordinates: keep cached results
+    // for every available pair.
+    std::vector<int32_t> safe(
+        positions_thw.begin(),
+        positions_thw.end());
+
+    for (auto& pos : safe)
+        if (pos >= p.max_pos)
+            pos = 0;
+
+    std::vector<float> cached(input.size());
+    std::vector<float> analytical(input.size());
+
+    if (!execute_imrope(input, safe, cached))
+        return false;
+
+    if (!p.analytical->execute_imrope(
+            input, positions_thw, analytical))
+        return false;
+
+    for (size_t r=0; r<rows; ++r) {
+        const size_t off = r*dim;
+
+        for (size_t j=0; j<32; ++j) {
+            if (positions_thw[r*3+j%3]
+                    >= p.max_pos) {
+
+                cached[off+j] =
+                    analytical[off+j];
+
+                cached[off+j+32] =
+                    analytical[off+j+32];
+            }
+        }
+    }
+
+    std::copy(
+        cached.begin(), cached.end(),
+        output.begin());
+
+    ++p.fallback_runs;
+
+    return true;
+}
+
+size_t RopeTable::fallback_executions() const {
+    return impl_ ? impl_->fallback_runs : 0;
 }
 
 bool RopeTable::read_tables(

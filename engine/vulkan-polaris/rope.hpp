@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include "strata/kernels/rope_scaling.hpp"
 
 namespace strata::vulkan {
 
@@ -26,6 +27,16 @@ public:
         int tokens,
         float freq_base,
         RopeMode mode);
+
+    bool initialize_imrope(
+        int head_dim,
+        int rows,
+        const kernels::RopeScaling& scaling);
+
+    bool execute_imrope(
+        std::span<const float> input,
+        std::span<const int32_t> positions_thw,
+        std::span<float> output);
 
     bool execute(
         std::span<const float> input,
