@@ -402,3 +402,70 @@ Next stage:
 policy to the validated Vulkan slot interface.
 Preserve the existing admission, replacement,
 expert ranking and CPU/GPU distribution mechanisms.
+
+## Stage 8.3 — Adaptive expert residency adapter — 2026-12-08
+
+- Parent commit: 35342293d5d649302ac88bd13c116c31a4bf1223
+- Target GPUs: AMD Radeon RX 470 / RX 570
+- Tested GPU: RX 570, RADV POLARIS10
+- Backend: Vulkan
+
+Implementation:
+- Shared original Strata expert ranking policy.
+- Two original generate.cpp ranking blocks use
+  the shared implementation.
+- Original candidate filters and gain thresholds preserved.
+- Vulkan single-layer expert residency adapter.
+- Logical expert ID to physical GPU slot translation.
+- Adaptive replacement using the original ranking algorithm.
+- Residency publication after synchronous slot upload.
+- Pinned expert protection.
+- Fixed GPU weight arena without duplicate allocation.
+
+Validation:
+- Policy equivalence: 10000/10000 cases passed.
+- Policy mismatches: 0.
+- Shared header compilation: PASS.
+- Adaptive Vulkan tests: 4/4 passed.
+- Q4_0, Q4_K, IQ4_XS, Q8_0: PASS.
+- Logical experts per test: 16.
+- Physical GPU slots per test: 8.
+- Adaptive replacements per test: 4.
+- Total adaptive replacements: 16.
+- Residency byte verification: PASS.
+- Updated expert computation: PASS.
+- Failed upload publication protection: PASS.
+- Full Vulkan regression: 13/13 passed.
+- Failed tests: 0.
+- Total hardware test duration: 0.80 seconds.
+
+Evidence:
+- User-reported policy equivalence test output.
+- User-reported aggregate hardware CTest output.
+
+Changed files:
+- engine/include/strata/program/adaptive_expert_policy.hpp
+- engine/src/program/generate.cpp
+- engine/vulkan-polaris/expert_cache.hpp
+- engine/vulkan-polaris/expert_cache_smoke.cpp
+- engine/vulkan-polaris/policy_equivalence_test.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+Limitations:
+- Single-layer, homogeneous matrix slots.
+- Fixed-size GPU allocation.
+- Synchronous, externally serialized operations.
+- Original asynchronous adaptation path unchanged.
+- Full CUDA/HIP engine compilation not validated.
+- Model-driven routing statistics not yet connected.
+- CPU execution of cache misses not yet integrated.
+- Composite expert blobs and multi-layer model
+  integration remain pending.
+- Full model inference not validated.
+- Separate RX 470 hardware validation pending.
+
+ADAPTIVE_RESIDENCY_ADAPTER=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next stage:
+8.4 — Reuse original Strata expert profile persistence.

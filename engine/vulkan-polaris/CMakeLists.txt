@@ -95,3 +95,24 @@ add_test(NAME strata_vulkan_polaris_runtime
 
 set_tests_properties(strata_vulkan_polaris_runtime
                      PROPERTIES TIMEOUT 120)
+
+add_executable(strata-vulkan-expert-cache-smoke
+    expert_cache_smoke.cpp)
+
+target_include_directories(
+    strata-vulkan-expert-cache-smoke PRIVATE
+    "${STRATA_ENGINE_ROOT}/include")
+
+target_link_libraries(
+    strata-vulkan-expert-cache-smoke PRIVATE
+    strata_vulkan_runtime strata_quant)
+
+foreach(fmt q4_0 q4_k iq4_xs q8_0)
+  add_test(
+    NAME strata_vulkan_polaris_adaptive_${fmt}
+    COMMAND strata-vulkan-expert-cache-smoke ${fmt})
+
+  set_tests_properties(
+    strata_vulkan_polaris_adaptive_${fmt}
+    PROPERTIES TIMEOUT 120)
+endforeach()
