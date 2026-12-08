@@ -50,12 +50,14 @@ add_library(strata_vulkan_runtime STATIC
     runtime.cpp
     compute.cpp
     rms_norm.cpp
-    rope.cpp)
+    rope.cpp
+    rope_table.cpp)
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 
 target_include_directories(strata_vulkan_runtime PUBLIC
-    "${CMAKE_CURRENT_SOURCE_DIR}")
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${STRATA_ENGINE_ROOT}/include")
 
 add_executable(strata-vulkan-runtime-smoke runtime_smoke.cpp)
 
@@ -205,4 +207,19 @@ add_test(
 
 set_tests_properties(
     strata_vulkan_polaris_rope
+    PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-rope-table-smoke
+    rope_table_smoke.cpp)
+
+target_link_libraries(
+    strata-vulkan-rope-table-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_rope_table
+    COMMAND strata-vulkan-rope-table-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_rope_table
     PROPERTIES TIMEOUT 600)

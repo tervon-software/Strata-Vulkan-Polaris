@@ -768,3 +768,92 @@ FULL_ENGINE_INTEGRATION=PENDING
 Next approved stage:
 9.3.2 — Original Strata angle tables,
 Linear scaling and YaRN.
+
+## Stage 9.3.2 — Vulkan RoPE Table, Linear and YaRN — 2026-12-08
+
+Parent commit:
+fa52c5196ac2f4686e6bd09f30e26d399bfed390
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+Vulkan donor: llama.cpp 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+Implementation:
+- Original Strata FP64 table builders extracted
+  into a shared header without formula changes.
+- Existing CUDA/HIP public interfaces preserved.
+- Original RopeScaling configuration reused.
+- None, Linear and YaRN scaling.
+- Original magnitude correction and correction window.
+- Persistent FP32 cosine and sine tables in VRAM.
+- Dynamic per-row position selection using GET_ROWS.
+- NEOX rotation using Vulkan FP32 operations.
+- Full and partial rotary dimensions.
+- Persistent computation graph.
+- Existing analytical Vulkan RoPE unchanged.
+
+Hardware validation:
+- Original scaling configurations: 8.
+- Tensor geometries per configuration: 2.
+- Total initialized components: 16.
+- Graph executions per component: 16.
+- Total graph executions: 256.
+- Rows per execution: 8.
+- Maximum tested position: 1000000.
+- Maximum combined table size: 256000256 bytes.
+- Explicit table uploads per component: 2.
+- GPU rotation tolerance:
+  2e-6 + 2e-6 * abs(reference).
+
+Results:
+- Build: PASS.
+- Original FP64-generated tables: BYTE_EXACT.
+- None scaling: PASS.
+- Linear scaling: PASS.
+- YaRN scaling: PASS.
+- Magnitude correction: PASS.
+- Dynamic positions: PASS.
+- Long context: PASS.
+- Persistent table reuse: PASS.
+- Table contents after execution: BYTE_EXACT.
+- Unrotated channels: BYTE_EXACT.
+- Invalid positions rejected: PASS.
+- Full regression: 25/25 PASS.
+- Failed tests: 0.
+- Full regression duration: 12.50 seconds.
+
+Evidence:
+- User-reported aggregate CTest result.
+- Individual criteria derived from passing assertions.
+- Actual maximum numerical error not supplied.
+
+Changed files:
+- engine/include/strata/kernels/rope_table_math.hpp
+- engine/src/kernels/cuda/rope.cu
+- engine/vulkan-polaris/rope_table.hpp
+- engine/vulkan-polaris/rope_table.cpp
+- engine/vulkan-polaris/rope_table_reference.hpp
+- engine/vulkan-polaris/rope_table_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Fixed tensor geometry and table capacity.
+- Synchronous host-facing execution.
+- GPU rotation uses composed Vulkan operations,
+  not a dedicated fused shader.
+- Upload counters track explicit application uploads,
+  not independently measured PCIe traffic.
+- Numerical tolerance is specific to this module test.
+- Full CUDA/HIP builds after extraction not validated.
+- Rotation throughput not measured.
+- Native IMRoPE and MRoPE pending.
+- Fused RMSNorm and RoPE pending.
+- Full model integration pending.
+- Separate RX 470 hardware validation pending.
+
+VULKAN_ROPE_TABLE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next approved stage:
+9.3.3 — Native IMRoPE and MRoPE.
