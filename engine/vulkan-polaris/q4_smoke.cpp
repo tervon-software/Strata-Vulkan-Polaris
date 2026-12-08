@@ -30,10 +30,16 @@ std::string uppercase(std::string s) {
     return s;
 }
 
-int run() {
-    const size_t strata_row_bytes = strata::quant::row_bytes(int(strata::quant::Type::Q4_0), kCols);
-    const size_t donor_row_bytes = ggml_row_size(GGML_TYPE_Q4_0, kCols);
-    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t((kCols / 32) * 18)) {
+int run(bool q4k) {
+    const auto strata_type = q4k
+        ? strata::quant::Type::Q4_K
+        : strata::quant::Type::Q4_0;
+    const auto donor_type = q4k
+        ? GGML_TYPE_Q4_K : GGML_TYPE_Q4_0;
+    const char* format = q4k ? "Q4_K" : "Q4_0";
+    const size_t strata_row_bytes = strata::quant::row_bytes(int(strata_type), kCols);
+    const size_t donor_row_bytes = ggml_row_size(donor_type, kCols);
+    if (strata_row_bytes != donor_row_bytes || strata_row_bytes != size_t(q4k ? (kCols / 256) * 144 : (kCols / 32) * 18)) {
         std::cerr << "FAIL: incompatible Strata / GGML Q4_0 layout\n";
         return 1;
     }
@@ -66,7 +72,28 @@ int run() {
     }
 
     std::vector<uint8_t> weights(strata_row_bytes * kRows);
-    for (int64_t row = 0; row < kRows; ++row) {
+    if (q4k) {
+        for (int64_t row = 0; row < kRows; ++row) {
+            for (int64_t block = 0; block < kCols / 256; ++block) {
+                auto* ptr = weights.data()
+                    + row * strata_row_bytes + block * 144;
+
+                // Binary16: d=1/64, dmin=1/128.
+                ptr[0] = 0x00;
+                ptr[1] = 0x24;
+                ptr[2] = 0x00;
+                ptr[3] = 0x20;
+
+                for (int j = 0; j < 12; ++j)
+                    ptr[4+j] = uint8_t(
+                        (row*17 + block*29 + j*37 + 13) % 256);
+
+                for (int j = 0; j < 128; ++j)
+                    ptr[16+j] = uint8_t(
+                        (row*11 + block*19 + j*23 + 7) % 256);
+            }
+        }
+    } else for (int64_t row = 0; row < kRows; ++row) {
         for (int64_t block = 0; block < kCols / 32; ++block) {
             uint8_t * ptr = weights.data() + row * strata_row_bytes + block * 18;
             ptr[0] = 0x00; // IEEE-754 binary16, little-endian: 1.0
@@ -84,7 +111,7 @@ int run() {
     std::vector<float> expected(kRows);
     std::vector<float> dequant(kCols);
     for (int64_t row = 0; row < kRows; ++row) {
-        if (!strata::quant::dequant_row(strata::quant::Type::Q4_0,
+        if (!strata::quant::dequant_row(strata_type,
                 weights.data() + row * strata_row_bytes, dequant.data(), kCols)) {
             std::cerr << "FAIL: Strata Q4_0 dequantization unavailable\n";
             return 1;
@@ -104,7 +131,7 @@ int run() {
         return 1;
     }
 
-    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_Q4_0, kCols, kRows);
+    ggml_tensor * w = ggml_new_tensor_2d(ctx.get(), donor_type, kCols, kRows);
     ggml_tensor * x = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_F32, kCols);
     ggml_tensor * out = ggml_mul_mat(ctx.get(), w, x);
     if (!w || !x || !out || ggml_nbytes(w) != weights.size() || ggml_nbytes(out) != kRows * sizeof(float)) {
@@ -151,7 +178,7 @@ int run() {
         }
         max_abs = std::max(max_abs, delta);
     }
-    std::cout << "SHAPE=" << kRows << "x" << kCols << " Q4_0 x F32\n"
+    std::cout << "SHAPE=" << kRows << "x" << kCols << " " << format << " x F32\n"
               << "STRATA_CPU_REFERENCE=dequant_row\n"
               << "MAX_ABS_ERROR=" << max_abs << "\n"
               << "RESULT=PASS\n";
@@ -159,6 +186,9 @@ int run() {
 }
 }
 
-int main() {
-    return run();
+int main(int argc, char** argv) {
+    if (argc == 1) return run(false);
+    if (argc == 2 && std::string(argv[1]) == "q4_k")
+        return run(true);
+    return 2;
 }

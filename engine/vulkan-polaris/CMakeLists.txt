@@ -52,3 +52,8 @@ target_link_libraries(strata-vulkan-q4-smoke PRIVATE ggml strata_quant)
 enable_testing()
 add_test(NAME strata_vulkan_polaris_q4_0_smoke COMMAND strata-vulkan-q4-smoke)
 set_tests_properties(strata_vulkan_polaris_q4_0_smoke PROPERTIES TIMEOUT 120)
+
+add_test(NAME strata_vulkan_polaris_q4_k_smoke
+         COMMAND strata-vulkan-q4-smoke q4_k)
+set_tests_properties(strata_vulkan_polaris_q4_k_smoke
+                     PROPERTIES TIMEOUT 120)

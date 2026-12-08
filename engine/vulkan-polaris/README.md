@@ -43,3 +43,30 @@ A successful CTest exit must also print `GPU=AMD Radeon RX 570 ...`, `BACKEND=VU
 Scope: isolated Q4_0 smoke test only.
 Full model inference is not implemented or validated.
 Existing Strata inference backends remain unchanged.
+
+## Q4_K hardware validation — 2026-12-08
+
+- Parent commit: fdd8093092d2ab39d58712221dc3b734957e2269
+- Donor commit: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+- GPU: AMD Radeon RX 570 Series (RADV POLARIS10)
+- Backend: Vulkan
+- Shape: 128x512 Q4_K x F32
+- Quant block: 256 weights, 144 bytes
+- CPU reference: Strata dequant_row
+- MAX_ABS_ERROR=0
+- Q4_K hardware test: PASS
+- Q4_0 regression test: PASS
+- Q4_0 MAX_ABS_ERROR=0
+- CTest: 2/2 passed
+- Total test duration: 0.10 seconds
+- RESULT=PASS
+
+Changed implementation files:
+- engine/vulkan-polaris/q4_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+
+Scope: isolated Q4_0 and Q4_K smoke tests.
+Existing Strata inference backends remain unchanged.
+Full model inference is not yet validated.
+
+Next stage: IQ4_XS x F32 hardware parity.
