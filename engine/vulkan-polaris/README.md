@@ -469,3 +469,74 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next stage:
 8.4 — Reuse original Strata expert profile persistence.
+
+## Stage 8.4 — Expert profile persistence — 2026-12-08
+
+Parent commit:
+8959c2e229e2b88c7d5f1269d9cabc8af299e2e0
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+
+Implementation:
+- Shared original Strata STRP profile implementation.
+- Original ranking and binary format preserved.
+- Original public backend function signatures preserved.
+- Strict version validation for CUDA/HIP/Vulkan.
+- Existing SYCL version behavior preserved.
+- Vulkan ExpertCache profile save and load.
+- Resident experts prioritized during profile ranking.
+- GPU slot budget determines restored expert count.
+- Duplicate expert entries rejected by Vulkan loader.
+- Profile restoration uses a fresh GPU allocation.
+
+Validation:
+- Shared component compilation: PASS.
+- STRP v1 binary compatibility: BYTE_EXACT.
+- Profile ranking: PASS.
+- Profile roundtrip: PASS.
+- Wrong model layout rejection: PASS.
+- Strict version validation: PASS.
+- SYCL legacy version behavior: PASS.
+- Profile overwrite: PASS.
+- Truncated header rejection: PASS.
+- Vulkan profile restoration: 4/4 PASS.
+- Q4_0, Q4_K, IQ4_XS, Q8_0: PASS.
+- Restored expert weights: BYTE_EXACT.
+- Restored expert computation: PASS.
+- Smaller cache priority selection: PASS.
+- Full regression: 18/18 PASS.
+- Failed tests: 0.
+- Total CTest duration: 1.00 seconds.
+
+Evidence:
+- User-reported STRP compatibility test output.
+- User-reported aggregate Vulkan CTest output.
+
+Changed files:
+- engine/include/strata/core/expert_profile.hpp
+- engine/src/core/expert_cache.cpp
+- engine/sycl/src/core/expert_cache.cpp
+- engine/vulkan-polaris/expert_cache.hpp
+- engine/vulkan-polaris/profile_smoke.cpp
+- engine/vulkan-polaris/profile_restore_smoke.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Single-layer homogeneous expert slots.
+- Profile heat supplied by the test workload.
+- GPU cache recreation within one process.
+- Full application restart not validated.
+- Full CUDA/HIP/Metal/SYCL builds not validated.
+- Model-driven routing statistics not integrated.
+- CPU execution of cache misses remains pending.
+- RX 470 separate hardware validation pending.
+- Full model inference remains pending.
+
+STRP_COMPATIBILITY=PASS
+VULKAN_PROFILE_RESTORE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next stage:
+8.5 — Integrated Vulkan expert cache validation.

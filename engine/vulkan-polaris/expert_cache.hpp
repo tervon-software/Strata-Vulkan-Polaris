@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compute.hpp"
+#include "strata/core/expert_profile.hpp"
 #include "strata/program/adaptive_expert_policy.hpp"
 
 #include <algorithm>
@@ -46,6 +47,86 @@ public:
         }
 
         residency_ = std::move(map);
+        return true;
+    }
+
+    bool save_profile(
+        const std::string& path,
+        const std::vector<double>& heat,
+        const std::vector<std::pair<int32_t, int32_t>>& prior,
+        std::string& err) const {
+
+        if (residency_.empty() ||
+            (!heat.empty() &&
+             heat.size() != residency_.size())) {
+            err = "Invalid expert profile dimensions";
+            return false;
+        }
+
+        std::vector<uint8_t> resident(
+            residency_.size(), 0);
+
+        for (size_t e = 0; e < residency_.size(); ++e)
+            resident[e] = residency_[e] >= 0;
+
+        namespace p = strata::core::profile_detail;
+
+        const auto ranked = p::rank_learned_profile(
+            1, residency_.size(), resident, heat, prior);
+
+        return p::write_expert_profile(
+            path, 1, residency_.size(), ranked, err);
+    }
+
+    static bool load_profile(
+        const std::string& path,
+        size_t expert_count,
+        size_t gpu_slots,
+        std::vector<int32_t>& initial,
+        std::string& err) {
+
+        if (expert_count == 0 ||
+            expert_count > 65535 ||
+            gpu_slots == 0 ||
+            gpu_slots > expert_count) {
+            err = "Invalid profile cache dimensions";
+            return false;
+        }
+
+        namespace p = strata::core::profile_detail;
+
+        std::vector<std::pair<int32_t, int32_t>> ranked;
+        int64_t profile_slots = 0;
+
+        if (!p::read_expert_profile<true>(
+                path, 1, expert_count,
+                ranked, profile_slots, err))
+            return false;
+
+        std::vector<uint8_t> seen(expert_count, 0);
+        std::vector<int32_t> selected;
+
+        for (const auto& [layer, expert] : ranked) {
+            if (layer != 0 ||
+                expert < 0 ||
+                size_t(expert) >= expert_count ||
+                seen[expert]) {
+                err = "Invalid or duplicate expert";
+                return false;
+            }
+
+            seen[expert] = 1;
+
+            if (selected.size() < gpu_slots)
+                selected.push_back(expert);
+        }
+
+        if (selected.size() != gpu_slots) {
+            err = "Insufficient ranked experts";
+            return false;
+        }
+
+        initial = std::move(selected);
         return true;
     }
 

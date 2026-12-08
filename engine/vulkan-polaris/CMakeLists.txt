@@ -116,3 +116,38 @@ foreach(fmt q4_0 q4_k iq4_xs q8_0)
     strata_vulkan_polaris_adaptive_${fmt}
     PROPERTIES TIMEOUT 120)
 endforeach()
+
+add_executable(strata-vulkan-profile-smoke
+    profile_smoke.cpp)
+
+target_include_directories(
+    strata-vulkan-profile-smoke PRIVATE
+    "${STRATA_ENGINE_ROOT}/include")
+
+add_test(
+    NAME strata_vulkan_polaris_profile_format
+    COMMAND strata-vulkan-profile-smoke
+    "${CMAKE_CURRENT_BINARY_DIR}/profile-format-test.bin")
+
+add_executable(strata-vulkan-profile-restore-smoke
+    profile_restore_smoke.cpp)
+
+target_include_directories(
+    strata-vulkan-profile-restore-smoke PRIVATE
+    "${STRATA_ENGINE_ROOT}/include")
+
+target_link_libraries(
+    strata-vulkan-profile-restore-smoke PRIVATE
+    strata_vulkan_runtime strata_quant)
+
+foreach(fmt q4_0 q4_k iq4_xs q8_0)
+  add_test(
+    NAME strata_vulkan_polaris_profile_restore_${fmt}
+    COMMAND strata-vulkan-profile-restore-smoke
+    ${fmt}
+    "${CMAKE_CURRENT_BINARY_DIR}/profile-${fmt}.bin")
+
+  set_tests_properties(
+    strata_vulkan_polaris_profile_restore_${fmt}
+    PROPERTIES TIMEOUT 120)
+endforeach()
