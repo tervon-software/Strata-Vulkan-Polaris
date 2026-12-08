@@ -540,3 +540,79 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next stage:
 8.5 — Integrated Vulkan expert cache validation.
+
+## Stage 8.5 — Integrated Expert Cache validation — 2026-12-08
+
+Parent commit:
+9035636ec0fdb9fdcc2ddf85d91e0a6efca7c478
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10.
+
+Implementation:
+- Integrated adaptive expert cache stress tests.
+- Existing production code unchanged.
+- Existing Strata ranking policy preserved.
+- Existing STRP profile format preserved.
+
+Stress workload:
+- Quantization formats: Q4_0, Q4_K, IQ4_XS, Q8_0.
+- Logical experts: 16 per test.
+- Physical GPU slots: 8 per test.
+- Pinned experts: 1 per test.
+- Adaptation rounds: 256 per format.
+- Expert replacements: 512 per format.
+- Total stress adaptation rounds: 1024.
+- Total stress expert replacements: 2048.
+- Total stress numerical outputs checked: 1048576.
+
+Validation:
+- Repeated expert admission and eviction: PASS.
+- Previously evicted expert reloading: PASS.
+- Pinned expert preservation: PASS.
+- Retained expert slot stability: PASS.
+- GPU slot isolation: BYTE_EXACT.
+- Numerical comparison with Strata CPU oracle: PASS.
+- Weight arena size unchanged: PASS.
+- Additional full weight uploads during stress: 0.
+- Learned STRP profile persistence: PASS.
+- GPU cache recreation and restoration: PASS.
+- Integrated stress tests: 4/4 PASS.
+- Full regression: 22/22 PASS.
+- Failed tests: 0.
+- Total CTest duration: 2.93 seconds.
+
+Evidence:
+- User-reported aggregate CTest output.
+- Workload counts derived from passing test assertions.
+
+Changed files:
+- engine/vulkan-polaris/expert_cache_stress.cpp
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/README.md
+
+Limitations:
+- Synthetic workload, not real model inference.
+- Single-layer homogeneous expert slots.
+- Fixed GPU weight allocation.
+- Synchronous externally serialized operations.
+- Weight arena stability does not prove absence
+  of all possible GPU memory leaks.
+- CPU execution of cache misses not integrated.
+- Model-driven routing statistics not integrated.
+- Full CUDA/HIP/Metal/SYCL builds not validated.
+- Separate RX 470 hardware validation pending.
+- No inference throughput claim.
+
+Stage 8 summary:
+- 8.1 Expert slot storage: PASS.
+- 8.2 Expert slot replacement: PASS.
+- 8.3 Adaptive residency: PASS.
+- 8.4 STRP persistence: PASS.
+- 8.5 Integrated validation: PASS.
+
+VULKAN_EXPERT_CACHE_MODULE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next approved stage:
+Integration of remaining model computation operations.

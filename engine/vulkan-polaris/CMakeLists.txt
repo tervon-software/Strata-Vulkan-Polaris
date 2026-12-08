@@ -151,3 +151,26 @@ foreach(fmt q4_0 q4_k iq4_xs q8_0)
     strata_vulkan_polaris_profile_restore_${fmt}
     PROPERTIES TIMEOUT 120)
 endforeach()
+
+add_executable(strata-vulkan-expert-cache-stress
+    expert_cache_stress.cpp)
+
+target_include_directories(
+    strata-vulkan-expert-cache-stress PRIVATE
+    "${STRATA_ENGINE_ROOT}/include")
+
+target_link_libraries(
+    strata-vulkan-expert-cache-stress PRIVATE
+    strata_vulkan_runtime strata_quant)
+
+foreach(fmt q4_0 q4_k iq4_xs q8_0)
+  add_test(
+    NAME strata_vulkan_polaris_stress_${fmt}
+    COMMAND strata-vulkan-expert-cache-stress
+    ${fmt}
+    "${CMAKE_CURRENT_BINARY_DIR}/stress-${fmt}.bin")
+
+  set_tests_properties(
+    strata_vulkan_polaris_stress_${fmt}
+    PROPERTIES TIMEOUT 300)
+endforeach()
