@@ -1365,3 +1365,45 @@ FULL_ENGINE_INTEGRATION=PENDING
 
 Next approved stage:
 9.4.5 — Original Strata KV storage formats.
+
+## Stage 9.4.5.1 — Original KV storage audit — 2026-12-09
+
+Source baseline: 66029dd11423055a75a6001f8fa0c76703e82536.
+Branch: work/vulkan-polaris.
+
+Reviewed original sources:
+- engine/include/strata/kernels/{kv_q8,kv_q4,qsa,qsa_decode_attn}.hpp
+- engine/src/kernels/cuda/{kv_q8,qsa_decode_attn}.cu
+- engine/src/kernels/kv_hybrid_parity.cpp
+- engine/src/core/layer.cpp
+- engine/src/prefill/prefill.cpp
+- engine/vulkan-polaris/patches/llama-imrope-fusion.patch
+
+Storage contract (two KV heads, 256 channels):
+- FP16: 2048 bytes per cell/layer.
+- INT8: 1056 bytes, signed codes and separate FP16 scales per 64 channels.
+  Quantize against the stored scale, ties-to-even, clamp to [-127,127].
+- Q4_0: 576 bytes, packed 18-byte blocks of 32 channels.
+- K8V4: 816 bytes, unrotated INT8 K and rotated Q4_0 V.
+- Physical layout remains page/head/cell/channel; scale rows use four groups.
+- Direct decode load8 uses FP32 products; gather rounds to FP16.
+  Do not conflate these reference paths.
+- Q4_0 rotates Q/K/V and applies inverse FWHT256 to output.
+- K8V4 rotates only V and output.
+- Optional STRATA_KV_ROT also rotates INT8 Q/K/V and output.
+- FP8 is a separate format, not equivalent to INT8.
+
+Vulkan integration boundary:
+- Existing validator accepts only FP16 and 512-byte rows.
+- Existing direct shader resolves physical rows from logical IDs and page table.
+- Separate INT8 scale storage must be exposed to the shader.
+- Preserve QsaStep, GQA, Split-K, invalid-row exclusion, and the 128-byte
+  push constant layout. No gather/repack or donor Q8_0 substitution.
+- Descriptor capacity and shader implementation require validation.
+
+SOURCE_AUDIT=PASS
+QUANTIZED_VULKAN_IMPLEMENTATION=PENDING
+QUANTIZED_HARDWARE_VALIDATION=PENDING
+
+No executable changes or new hardware tests in this audit.
+Next stage: 9.4.5.2 — Direct Paged INT8 block-64 Attention.
