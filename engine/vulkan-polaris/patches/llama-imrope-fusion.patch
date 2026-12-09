@@ -17,10 +17,131 @@ index d3d2d0dba327bdd90278a64e005b8c22a13fae9a..1c8b55cf148f29f9adf32e7a9eae70ea
      uint32_t KX;
      uint32_t KY;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c14533aadf29 100644
+index c5cf921c14b78ae71c2846d16719de1cbfa26551..8cb071cc089af5827d02fb16da2a378b96fb55e5 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-@@ -13049,7 +13049,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+@@ -1,3 +1,4 @@
++#include "strata_paged_kv.hpp"
+ #include "ggml-vulkan-common.h"
+ 
+ #define GGML_COMMON_DECL_CPP
+@@ -1512,6 +1513,7 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk,
+ 
+ // cm2 only: selects the flash_attn_cm2 SPIR-V built with FA_BIAS_STAGE
+ static constexpr uint32_t FA_FLAG_BIAS_STAGE = 256;
++static constexpr uint32_t FA_FLAG_STRATA_PAGED = 1024;
+ 
+ vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_tuning_params& params, uint32_t hsk, uint32_t hsv, bool aligned, bool f32acc,
+                                                   bool use_mask, bool use_mask_opt, bool use_logit_softcap, bool use_sparse, bool use_kv_rows, ggml_type k_type, ggml_type v_type,
+@@ -2549,7 +2551,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+             }
+             name = aligned ? "flash_attn_f32_f16_aligned" : "flash_attn_f32_f16";
+         }
+-        ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 10,
++        ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 12,
+                                 sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                 get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
+                                 !fa_ds, !fa_ds ? fa_sgs : 0);
+@@ -2596,7 +2598,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 else        { spv_data = flash_attn_f32_f16_f16acc_cm1_data; spv_size = flash_attn_f32_f16_f16acc_cm1_len; }
+                 name = aligned ? "flash_attn_f32_f16_aligned_cm1" : "flash_attn_f32_f16_cm1";
+             }
+-            ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 10,
++            ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 12,
+                                     sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                     get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
+                                     !fa_ds, !fa_ds ? fa_sgs : 0);
+@@ -2642,7 +2644,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+                 spv_size = kv_rows ? flash_attn_f32_f16_f16acc_cm2_rows_len  : flash_attn_f32_f16_f16acc_cm2_len;
+                 name = aligned ? "flash_attn_f32_f16_aligned_f16acc_cm2" : "flash_attn_f32_f16_f16acc_cm2";
+             }
+-            ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 10,
++            ggml_vk_create_pipeline(device, fa.second, name, spv_size, spv_data, "main", 12,
+                                     sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
+                                     get_fa_spec_constants(fa.first), aligned ? Bc : 1, true, false, 0);
+         }
+@@ -9507,7 +9509,13 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint32_t nem2 = mask ? mask->ne[2] : 0;
+     const uint32_t nem3 = mask ? mask->ne[3] : 0;
+ 
+-    const bool bias_indexed = ggml_flash_attn_ext_bias_is_indexed(dst);
++    const bool strata_paged =
++        strata_paged_kv::enabled(dst);
++
++    GGML_ASSERT(strata_paged_kv::valid(dst));
++
++    const bool bias_indexed =
++        ggml_flash_attn_ext_bias_is_indexed(dst);
+     const ggml_tensor * bias      = bias_indexed ? dst->src[6] : nullptr;
+     const ggml_tensor * bias_idxs = bias_indexed ? dst->src[7] : nullptr;
+     const uint32_t bias_bins = bias_indexed ? (uint32_t)bias->ne[0] : 0;
+@@ -9603,7 +9611,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
+     // Query reuse must cover the conversion and synchronization cost.
+     const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
+-    const bool use_dequant_kv = ((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64 &&
++    const bool use_dequant_kv = !strata_paged && ((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64 &&
+                                 is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
+                                 k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
+                                 k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
+@@ -9785,6 +9793,11 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     vk_fa_pipeline_state fa_pipeline_state = get_fa_pipeline_state(ctx->device, tuning_params, HSK, HSV, aligned, f32acc,
+                                                                    mask != nullptr, use_mask_opt, logit_softcap != 0, use_sparse, use_kv_rows, k_type_eff, v_type_eff,
+                                                                    bias_bins, gqa_tok);
++
++    if (strata_paged) {
++        GGML_ASSERT(use_kv_rows);
++        fa_pipeline_state.flags |= FA_FLAG_STRATA_PAGED;
++    }
+     // GQA rows share one index row, the per-element bias is cheaper there
+     if (bias_bins && gqa_ratio == 1 && !use_kv_rows && tuning_params.path == FA_COOPMAT2 &&
+         ggml_vk_flash_attn_cm2_bias_stage_shmem_support(ctx->device, tuning_params, f32acc)) {
+@@ -9793,7 +9806,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ 
+     vk_pipeline pipeline = nullptr;
+ 
+-    bool xe_fa_opt = xe_fa_candidate && !use_sparse && (!kv_rows || compact_kv || !xe_fa_rows_prefill);
++    bool xe_fa_opt = !strata_paged && xe_fa_candidate && !use_sparse && (!kv_rows || compact_kv || !xe_fa_rows_prefill);
+     bool xe_fa_use_2phases = false;
+     std::pair<vk_pipeline, vk_pipeline> xe_fa_pipeline_dual_phases = { nullptr , nullptr };
+     vk_pipeline xe_fa_pipeline = nullptr;
+@@ -10007,7 +10020,16 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+     vk_subbuffer bias_buf = bias ? ggml_vk_tensor_subbuffer(ctx, bias) : q_buf;
+     vk_subbuffer bias_idxs_buf = bias_idxs ? ggml_vk_tensor_subbuffer(ctx, bias_idxs) : q_buf;
+     vk_subbuffer mask_opt_buf = use_mask_opt ? ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0) : q_buf;
+-    vk_subbuffer indices_buf = kv_rows ? ggml_vk_tensor_subbuffer(ctx, kv_rows) : q_buf;
++    vk_subbuffer indices_buf =
++        kv_rows ? ggml_vk_tensor_subbuffer(ctx, kv_rows) : q_buf;
++
++    vk_subbuffer strata_pages_buf = strata_paged
++        ? ggml_vk_tensor_subbuffer(ctx, dst->src[8])
++        : q_buf;
++
++    vk_subbuffer strata_step_buf = strata_paged
++        ? ggml_vk_tensor_subbuffer(ctx, dst->src[9])
++        : q_buf;
+     if (use_sparse) {
+         indices_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0);
+     }
+@@ -10207,7 +10229,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+ 
+         vk_subbuffer split_k_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_split_k, 0);
+         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+-                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, split_k_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf},
++                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, split_k_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf, strata_pages_buf, strata_step_buf},
+                                     pc, { dispatch_x, workgroups_y, workgroups_z });
+ 
+         ggml_vk_sync_buffers(ctx, subctx);
+@@ -10222,7 +10244,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+             workgroups_x *= pipeline->wg_denoms[0];
+         }
+         ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
+-                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, dst_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf},
++                                    {q_buf, k_buf, v_buf, mask_buf, sinks_buf, dst_buf, mask_opt_buf, indices_buf, bias_buf, bias_idxs_buf, strata_pages_buf, strata_step_buf},
+                                     pc, { workgroups_x, workgroups_y, workgroups_z });
+     }
+ 
+@@ -13049,7 +13071,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          tensors[0] = rms->src[0];
          tensors[1] = other_src;
@@ -30,7 +151,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c145
          tensors[3] = rope->src[1]; // pos
          tensors[4] = rope->src[2]; // ff
          tensors[5] = cgraph->nodes[node_idx + ctx->num_additional_fused_ops]; // dst
-@@ -13058,6 +13059,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+@@ -13058,6 +13081,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          vk_op_rms_norm_mul_rope_push_constants pc;
          pc.bin = bin;
@@ -64,7 +185,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c145
          pc.rope = ggml_vk_make_rope_constants(rope, rope->src[0], tensors[4] != nullptr, false, set_rows_stride);
  
          const auto & pipelines = tensors[5]->type == GGML_TYPE_F16 ? ctx->device->pipeline_rms_norm_mul_rope_f32_f16 : ctx->device->pipeline_rms_norm_mul_rope_f32_f32;
-@@ -14740,6 +14768,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+@@ -14740,6 +14790,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
  
          break;
      case GGML_OP_ROPE:
@@ -74,7 +195,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c145
          ggml_vk_rope(ctx, compute_ctx, cgraph, node_idx, false);
  
          break;
-@@ -16390,8 +16421,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
+@@ -16390,8 +16443,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
          return false;
      }
  
@@ -88,6 +209,308 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..6714a4bfb49797bf10320b8002b0c145
          return false;
      }
  
+@@ -17807,6 +17863,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+             }
+         case GGML_OP_FLASH_ATTN_EXT:
+             {
++                if (!strata_paged_kv::valid(op)) {
++                    return false;
++                }
++
+                 if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
+                     return false;
+                 }
+diff --git a/ggml/src/ggml-vulkan/strata_paged_kv.hpp b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ef377ac896039b18bb0545165bb704720a16376
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
+@@ -0,0 +1,108 @@
++#pragma once
++
++#include "ggml.h"
++#include <cstdint>
++#include <initializer_list>
++
++namespace strata_paged_kv {
++
++inline bool enabled(const ggml_tensor* op) {
++    return op->src[8] != nullptr ||
++           op->src[9] != nullptr;
++}
++
++inline bool valid(const ggml_tensor* op) {
++    if (!enabled(op)) return true;
++
++    const auto* q = op->src[0];
++    const auto* k = op->src[1];
++    const auto* v = op->src[2];
++    const auto* ids = op->src[5];
++    const auto* pages = op->src[8];
++    const auto* step = op->src[9];
++
++    if (!q || !k || !v || !ids ||
++        !pages || !step) {
++        return false;
++    }
++
++    if (op->src[6] || op->src[7]) {
++        return false;
++    }
++
++    if (q->type != GGML_TYPE_F32 ||
++        k->type != GGML_TYPE_F16 ||
++        v->type != GGML_TYPE_F16 ||
++        ids->type != GGML_TYPE_I32 ||
++        pages->type != GGML_TYPE_I32 ||
++        step->type != GGML_TYPE_I32) {
++        return false;
++    }
++
++    if (!ggml_is_contiguous(ids) ||
++        !ggml_is_contiguous(pages) ||
++        !ggml_is_contiguous(step)) {
++        return false;
++    }
++
++    if (q->ne[0] != 256 ||
++        q->ne[1] != 1 ||
++        q->ne[2] != 24 ||
++        q->ne[3] != 1) {
++        return false;
++    }
++
++    if (ids->ne[0] < 1 ||
++        ids->ne[0] > 2051 ||
++        ggml_nelements(ids) != ids->ne[0] ||
++        ggml_nelements(step) != 4 ||
++        ggml_nelements(pages) != pages->ne[0] ||
++        pages->ne[0] < 1) {
++        return false;
++    }
++
++    constexpr size_t rb = 256 * sizeof(ggml_fp16_t);
++
++    for (const auto* t : {k, v}) {
++        if (t->ne[0] != 256 ||
++            t->ne[1] < 4 ||
++            t->ne[1] > INT32_MAX - 4 ||
++            (t->ne[1] + 4) % 8 != 0 ||
++            t->ne[2] != 2 ||
++            t->ne[3] != 1 ||
++            t->nb[0] != sizeof(ggml_fp16_t) ||
++            t->nb[1] != rb ||
++            t->nb[2] != 4 * rb) {
++            return false;
++        }
++    }
++
++    return k->ne[1] == v->ne[1];
++}
++
++inline uint32_t physical_pages(
++    const ggml_tensor* op)
++{
++    if (!enabled(op)) return 0;
++
++    GGML_ASSERT(valid(op));
++
++    return uint32_t(
++        (op->src[1]->ne[1] + 4) / 8);
++}
++
++inline void attach(
++    ggml_tensor* op,
++    ggml_tensor* pages,
++    ggml_tensor* step)
++{
++    GGML_ASSERT(op->op == GGML_OP_FLASH_ATTN_EXT);
++    GGML_ASSERT(!enabled(op));
++
++    op->src[8] = pages;
++    op->src[9] = step;
++
++    GGML_ASSERT(valid(op));
++}
++
++}
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
+index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..ff654dc88d845ce2c9d822e20941af1ee2c42389 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
+@@ -195,6 +195,9 @@ void main() {
+ 
+     [[dont_unroll]]
+     for (uint32_t j = start_j; j < end_j; ++j) {
++        if (USE_STRATA_PAGED) {
++            fa_kv_rows_load(j);
++        }
+         if (MASK_ENABLE) {
+             if (USE_MASK_OPT && mask_opt_idx != j / 16) {
+                 mask_opt_idx = j / 16;
+@@ -206,7 +209,7 @@ void main() {
+                 continue;
+             }
+             // Skip all-zero blocks unless a bias has to be staged
+-            if (mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS) {
++            if (USE_STRATA_PAGED || mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS) {
+                 const bool mask_zero = USE_BIAS && mask_opt_bits == MASK_OPT_ALL_ZERO;
+                 bool nem1_bounds_check = !(p.gqa_ratio > 1) && (p.nem1 % Br) != 0;
+ 
+@@ -252,9 +255,9 @@ void main() {
+                             masksh[c * masksh_stride + r] = m;
+                         } else {
+ #if defined(FLOAT16)
+-                            masksh[c * masksh_stride + r] = USE_SPARSE ? FLOAT_TYPE(NEG_FLT16_MAX) : FLOAT_TYPE(0);
++                            masksh[c * masksh_stride + r] = (USE_SPARSE || USE_STRATA_PAGED) ? FLOAT_TYPE(NEG_FLT16_MAX) : FLOAT_TYPE(0);
+ #else
+-                            masksh[c * masksh_stride + r] = USE_SPARSE ? FLOAT_TYPE(NEG_FLT_MAX_OVER_2) : FLOAT_TYPE(0);
++                            masksh[c * masksh_stride + r] = (USE_SPARSE || USE_STRATA_PAGED) ? FLOAT_TYPE(NEG_FLT_MAX_OVER_2) : FLOAT_TYPE(0);
+ #endif
+                         }
+                     }
+@@ -275,7 +278,9 @@ void main() {
+             }
+         }
+ 
+-        fa_kv_rows_load(j);
++        if (!USE_STRATA_PAGED) {
++            fa_kv_rows_load(j);
++        }
+ 
+         ACC_TYPE Sf[rows_per_thread][cols_per_thread];
+         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
+@@ -493,7 +498,7 @@ void main() {
+             }
+         }
+ 
+-        if (MASK_ENABLE && (mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS)) {
++        if (MASK_ENABLE && (USE_STRATA_PAGED || mask_opt_bits != MASK_OPT_ALL_ZERO || USE_BIAS)) {
+             [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
+                 [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
+                     FLOAT_TYPE mvf = masksh[(c * cols_per_iter + col_tid) * masksh_stride + tile_row(r)];
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c01793da37 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
+@@ -36,6 +36,7 @@ const bool FLIP            = (Flags & 64) != 0;
+ const bool FLIP_DIRECT     = (Flags & 128) != 0;
+ const bool USE_BIAS        = BiasBins != 0;
+ const bool USE_KV_ROWS     = (Flags & 512) != 0;
++const bool USE_STRATA_PAGED = (Flags & 1024) != 0;
+ const bool GATHER_KV       = USE_SPARSE || USE_KV_ROWS;
+ 
+ // Round up head sizes to a multiple of 16, for coopmat1/coopmat2 paths
+@@ -100,6 +101,63 @@ layout (binding = 7) readonly buffer KI {int32_t data_kv_indices[];};
+ layout (binding = 8) readonly buffer BT {float data_bias_table[];};
+ layout (binding = 9) readonly buffer BI {int32_t data_bias_idx[];};
+ 
++layout (binding = 10) readonly buffer STRATA_PT {
++    int32_t data_strata_pages[];
++};
++
++layout (binding = 11) readonly buffer STRATA_STEP {
++    int32_t data_strata_step[];
++};
++
++#include "strata_paged_kv.glsl"
++
++bool strata_paged_enabled()
++{
++    return USE_STRATA_PAGED;
++}
++
++uint strata_resolve_kv_row(uint lin, uint base)
++{
++    if (data_strata_step.length() < 4) {
++        return STRATA_KV_INVALID;
++    }
++
++    int pos = data_strata_step[0];
++    int n_kv = data_strata_step[1];
++    int n_bid = data_strata_step[2];
++    int width = data_strata_step[3];
++
++    if (pos < 0 || n_kv <= 0 ||
++        pos != n_kv - 1 ||
++        n_bid != n_kv / 4 ||
++        width != min(n_kv, 2051)) {
++        return STRATA_KV_INVALID;
++    }
++
++    if (!strata_kv_active(
++            lin, p.KV,
++            data_strata_step[3],
++            data_strata_step[1])) {
++        return STRATA_KV_INVALID;
++    }
++
++    int cell = data_kv_indices[base + lin];
++
++    if (!strata_kv_logical_valid(
++            cell, data_strata_step[1],
++            uint(data_strata_pages.length()))) {
++        return STRATA_KV_INVALID;
++    }
++
++    int page = data_strata_pages[uint(cell) >> 2u];
++
++    return strata_kv_physical_row(
++        cell, page,
++        (p.n_kv_cache + 4u) / 8u,
++        p.n_kv_cache);
++}
++
++
+ // Use -FLT_MAX/2 rather than -inf to reduce the possibility of NaNs, e.g. when computing Mold-M.
+ #define NEG_FLT_MAX_OVER_2 uintBitsToFloat(0xFEFFFFFF)
+ // Lowest finite f16, mask value for inactive sparse KV slots
+@@ -279,7 +337,15 @@ bool fa_kv_index(uint lin, out uint kv_col) {
+             kv_col = 0;
+             return false;
+         }
+-        uint idx = uint(data_kv_indices[kv_indices_base + lin]);
++        uint idx;
++
++        if (strata_paged_enabled()) {
++            idx = strata_resolve_kv_row(
++                lin, kv_indices_base);
++        } else {
++            idx = uint(
++                data_kv_indices[kv_indices_base + lin]);
++        }
+         bool valid = idx < p.n_kv_cache;
+         kv_col = valid ? idx : 0;
+         return valid;
+@@ -317,7 +383,15 @@ void fa_kv_rows_load(const uint32_t j) {
+         const uint32_t idx = c + gl_LocalInvocationIndex;
+         if (idx < kv_rows_sh_size) {
+             const uint32_t lin = kv_rows_sh_base + idx;
+-            const uint32_t row = lin < KV ? uint(data_kv_indices[kv_indices_base + lin]) : FA_KV_ROW_INVALID;
++            uint32_t row = FA_KV_ROW_INVALID;
++
++            if (strata_paged_enabled()) {
++                row = strata_resolve_kv_row(
++                    lin, kv_indices_base);
++            } else if (lin < KV) {
++                row = uint(
++                    data_kv_indices[kv_indices_base + lin]);
++            }
+             kv_rows_sh[idx] = row < p.n_kv_cache ? row : FA_KV_ROW_INVALID;
+         }
+     }
+@@ -326,6 +400,11 @@ void fa_kv_rows_load(const uint32_t j) {
+ #endif
+ 
+ bool fa_mask_index(uint lin, out uint mask_col) {
++    if (USE_STRATA_PAGED) {
++        uint physical_row;
++        mask_col = lin;
++        return fa_kv_index(lin, physical_row);
++    }
+     if (USE_SPARSE) {
+         return fa_kv_index(lin, mask_col);
+     }
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl
 index dc657f3c70844789e636ed330f60043f5f9f59db..cef8a2aa7ea88ccc30bd765ada727ca56300c46b 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/generic_binary_head.glsl
@@ -193,3 +616,73 @@ index feb55b2039a63c25b3cdef7686c85d686fd47794..1bec33eab77dc6fda103353226d9cbd5
  
      // idst/ix point at channel i0/2; the first channel of the rotated pair is p.n_offs + iw/2 = i0/2 + p.n_offs/2
      const float x0 = float(rope_data_a[ix + p.n_offs/2 + 0]);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d81a210c4bc974a6a176054d526ce362442ca0c
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl
+@@ -0,0 +1,64 @@
++#ifndef STRATA_PAGED_KV_GLSL
++#define STRATA_PAGED_KV_GLSL
++
++const uint STRATA_KV_INVALID = 0xffffffffu;
++const uint STRATA_KV_PAGE_SIZE = 4u;
++const uint STRATA_KV_HEADS = 2u;
++
++bool strata_kv_active(
++    uint index,
++    uint capacity,
++    int width,
++    int n_kv)
++{
++    return width > 0 &&
++           n_kv > 0 &&
++           uint(width) <= capacity &&
++           width <= n_kv &&
++           index < uint(width);
++}
++
++bool strata_kv_logical_valid(
++    int cell,
++    int n_kv,
++    uint page_count)
++{
++    if (cell < 0 || cell >= n_kv) {
++        return false;
++    }
++
++    return uint(cell) / STRATA_KV_PAGE_SIZE
++        < page_count;
++}
++
++uint strata_kv_physical_row(
++    int cell,
++    int page,
++    uint physical_pages,
++    uint view_rows)
++{
++    if (cell < 0 || page < 0 ||
++        uint(page) >= physical_pages) {
++        return STRATA_KV_INVALID;
++    }
++
++    const uint stride =
++        STRATA_KV_PAGE_SIZE * STRATA_KV_HEADS;
++
++    const uint offset =
++        uint(cell) % STRATA_KV_PAGE_SIZE;
++
++    if (uint(page) >
++        (0xffffffffu - offset) / stride) {
++        return STRATA_KV_INVALID;
++    }
++
++    const uint row =
++        uint(page) * stride + offset;
++
++    return row < view_rows
++        ? row
++        : STRATA_KV_INVALID;
++}
++
++#endif

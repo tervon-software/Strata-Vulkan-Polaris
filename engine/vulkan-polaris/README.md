@@ -1199,3 +1199,169 @@ STRATA_QSA_INTEGRATION=PENDING
 
 Next approved stage:
 9.4.4 — Direct paged KV addressing.
+
+## Stage 9.4.4 — Direct Paged KV Attention — 2026-12-09
+
+Parent Strata commit:
+448b5e9d9ef520f6164dd7fdbd2b7714a1dc0c94
+
+Branch:
+work/vulkan-polaris
+
+Target GPUs: AMD Radeon RX 470 / RX 570.
+Tested GPU: RX 570, RADV POLARIS10, Wave64.
+
+Pinned Vulkan donor:
+5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566
+
+Required combined donor patch:
+patches/llama-imrope-fusion.patch
+
+Approved implementation:
+- Extend existing indexed Vulkan FlashAttention.
+- Preserve original Strata paged KV layout.
+- Resolve logical KV indices inside Attention shader.
+- No separate address translation dispatch.
+- No intermediate physical index buffer.
+- No KV gather or repacking in the selected path.
+- Preserve ordinary donor Attention behavior.
+
+Implementation:
+- FP16 K/V storage.
+- Original layout: page/head/cell/channel.
+- Page size: 4 cells.
+- Query heads: 24.
+- KV heads: 2.
+- Head dimension: 256.
+- GQA ratio: 12.
+- GPU-resident logical index tensor.
+- GPU-resident page table.
+- GPU-resident QsaStep tensor.
+- Explicit paged specialization flag.
+- Original 128-byte push constant layout preserved.
+- Page and QsaStep descriptor bindings.
+- Logical-to-physical addressing inside shader.
+- Invalid row exclusion inside SIMT Attention.
+- Inactive capacity excluded without external mask.
+- Existing Split-K reduction reused.
+- Existing IMRoPE fusion patch preserved.
+
+Donor helper files:
+- ggml/src/ggml-vulkan/strata_paged_kv.hpp
+- ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl
+
+Hardware validation:
+- Logical KV pool capacity: 8192 cells.
+- Physical pages: 2048.
+- Selected index capacity: 2051.
+- Randomized page table configurations: 8.
+- Selected widths:
+  1, 4, 63, 64, 65, 255, 256, 257,
+  2047, 2048, 2049, 2050, 2051.
+- Positive numerical cases: 104/104 PASS.
+- Positive verified values: 638976.
+- Maximum absolute error: 2.18237e-07.
+- Negative cases: 14/14 PASS.
+- Negative verified values: 86016.
+- Total cases: 118.
+- Total verified values: 724992.
+- Independent CPU numerical oracle: PASS.
+- Explicit KV uploads: 2.
+- KV pool readback: BYTE_EXACT.
+- Dynamic page table: PASS.
+- GPU logical IDs: PASS.
+- GPU QsaStep: PASS.
+- Zero external mask: PASS.
+
+Negative validation:
+- Negative logical ID: PASS.
+- Logical ID equal to n_kv: PASS.
+- INT32_MAX logical ID: PASS.
+- Negative physical page: PASS.
+- Physical page equal to capacity: PASS.
+- INT32_MAX physical page: PASS.
+- All selected IDs invalid: PASS.
+- Negative position: PASS.
+- Position mismatch: PASS.
+- Zero context: PASS.
+- Invalid n_bid: PASS.
+- Zero width: PASS.
+- Width above capacity: PASS.
+- Recovery after invalid step: PASS.
+
+Execution branch audit:
+- Audited Attention calls: 118/118.
+- Split-K: 33 in all audited cases.
+- Direct indexed path: enabled.
+- KV dequantization: disabled.
+- KV compact: disabled.
+- Sparse compact: disabled.
+- Mask optimization: disabled.
+- XE Attention path: disabled.
+- Existing main Attention and Split-K reduction
+  dispatch structure retained.
+- Temporary diagnostics removed.
+- Donor source restored: PASS.
+- Normal Strata build restored: PASS.
+
+Operation profiling:
+- FLASH_ATTN_EXT operation profiling: PASS.
+- Numerical validation with profiling: PASS.
+- Profiling measures the complete operation,
+  not individual internal Vulkan commands.
+
+Final regression:
+- Full Strata regression: 31/31 PASS.
+- Failed tests: 0.
+- Duration: 27.79 seconds.
+- Paged KV test in final regression: 4.11 seconds.
+- Donor FLASH_ATTN_EXT runner: 6050/6050 reported.
+- Backend Vulkan0: OK.
+- Unsupported cases are not independent hardware PASS.
+- Donor patch exact comparison: PASS.
+- Donor patch reverse applicability: PASS.
+- Source whitespace validation: PASS.
+
+Changed Strata files:
+- engine/vulkan-polaris/CMakeLists.txt
+- engine/vulkan-polaris/paged_kv_smoke.cpp
+- engine/vulkan-polaris/patches/llama-imrope-fusion.patch
+- engine/vulkan-polaris/README.md
+
+Development issues resolved:
+- Initial push constant extension exceeded
+  the 128-byte limit.
+- Descriptor-length mode detection replaced
+  by explicit specialization flag.
+- GQA zero-mask numerical failure corrected.
+- SIMT index load order and invalid-row masking fixed.
+
+Limitations:
+- Tested FP16 decode geometry only.
+- Fixed graph capacity and single-query execution.
+- Page table and QsaStep uploaded by the test host;
+  native GPU producers are not integrated yet.
+- Execution branch audit is not Vulkan API interception.
+- Explicit upload counters are not measured PCIe traffic.
+- No claim of independently measured zero internal
+  buffer copies across the entire Vulkan backend.
+- Ordinary donor regression covers supported test cases.
+- Original Strata INT8 block-64 and K8V4 pending.
+- FP8 support not established on Polaris.
+- Prompt Attention integration pending.
+- Native asynchronous runtime integration pending.
+- Full model integration pending.
+- Separate RX 470 hardware validation pending.
+- No full-model inference throughput claim.
+- Display artifacts observed during earlier builds;
+  no corresponding kernel fault was reported in
+  the supplied diagnostic windows. Cause unresolved.
+
+DIRECT_PAGED_KV_FP16=PASS
+PAGED_KV_NEGATIVE_VALIDATION=PASS
+PAGED_KV_BRANCH_AUDIT=PASS
+VULKAN_PAGED_KV_MODULE=PASS
+FULL_ENGINE_INTEGRATION=PENDING
+
+Next approved stage:
+9.4.5 — Original Strata KV storage formats.

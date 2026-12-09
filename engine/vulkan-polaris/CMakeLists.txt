@@ -322,3 +322,23 @@ add_test(
 set_tests_properties(
     strata_vulkan_polaris_fused_norm_rope
     PROPERTIES TIMEOUT 600)
+
+add_executable(strata-vulkan-paged-kv-smoke
+    paged_kv_smoke.cpp)
+
+target_include_directories(
+    strata-vulkan-paged-kv-smoke PRIVATE
+    "${STRATA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan")
+
+
+target_link_libraries(
+    strata-vulkan-paged-kv-smoke PRIVATE
+    strata_vulkan_runtime)
+
+add_test(
+    NAME strata_vulkan_polaris_paged_kv
+    COMMAND strata-vulkan-paged-kv-smoke)
+
+set_tests_properties(
+    strata_vulkan_polaris_paged_kv
+    PROPERTIES TIMEOUT 600)
