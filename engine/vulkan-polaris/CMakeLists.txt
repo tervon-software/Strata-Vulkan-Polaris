@@ -342,3 +342,11 @@ add_test(
 set_tests_properties(
     strata_vulkan_polaris_paged_kv
     PROPERTIES TIMEOUT 600)
+
+add_test(
+    NAME strata_vulkan_polaris_paged_kv_int8
+    COMMAND strata-vulkan-paged-kv-smoke --int8)
+
+set_tests_properties(
+    strata_vulkan_polaris_paged_kv_int8
+    PROPERTIES TIMEOUT 600)

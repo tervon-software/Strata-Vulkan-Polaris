@@ -1407,3 +1407,35 @@ QUANTIZED_HARDWARE_VALIDATION=PENDING
 
 No executable changes or new hardware tests in this audit.
 Next stage: 9.4.5.2 — Direct Paged INT8 block-64 Attention.
+
+## Stage 9.4.5.2 — Direct Paged INT8 block-64 Attention — 2026-12-09
+
+Branch: work/vulkan-polaris.
+Parent Strata commit: fd47d0f7d7af71cca7f4f05b272e3c6f59f4b4cb.
+Pinned Vulkan donor: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+- SIMT Attention reads signed INT8 K/V codes directly from physical pages
+  and applies separate FP16 scales in FP32, one scale per 64 channels.
+- The explicit INT8 mode uses the existing GGML auxiliary inputs and
+  descriptor slots. Page Table, QsaStep, GQA, Split-K, and the 128-byte
+  push constant layout are preserved.
+- A single bit-mask comparison for the shader specialization resolved the
+  shaderc 2026.1-1 SPIR-V optimization failure. Final validation used -O.
+- The FP16 and INT8 block-64 modes have separate CTest entries.
+
+Validation on AMD Radeon RX 570, RADV POLARIS10, Wave64:
+
+- Optimized Vulkan shader build: PASS.
+- Full Strata regression: 32/32 PASS in 32.34 s.
+- INT8 numerical cases: 104/104, 638976 verified values.
+- INT8 negative cases: 14/14, 86016 verified values.
+- Maximum absolute error: 2.16604e-07.
+- K/V codes and scales readback: BYTE_EXACT.
+- Dynamic Page Table, GPU logical IDs, GPU QsaStep, and zero external mask: PASS.
+- FLASH_ATTN_EXT profiling: 118 operation records. Timings cover the
+  operation and do not isolate internal dispatches.
+
+DIRECT_PAGED_KV_INT8_BLOCK64=PASS
+
+Validation covers the single-query decode geometry on RX 570.
+RX 470 and full-model integration remain pending.

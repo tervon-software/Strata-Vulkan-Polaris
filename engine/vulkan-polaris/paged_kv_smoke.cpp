@@ -11,6 +11,7 @@
 #include <random>
 #include <vector>
 #include <stdexcept>
+#include <string_view>
 #include <memory>
 
 using namespace strata::vulkan;
@@ -19,8 +20,10 @@ static void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
+        const bool int8 = argc == 2 && std::string_view(argv[1]) == "--int8";
+        require(argc == 1 || int8, "Usage: paged_kv_smoke [--int8]");
         constexpr int D = 256;
         constexpr int H = 24;
         constexpr int HK = 2;
@@ -46,12 +49,13 @@ int main() {
         require(bool(context), "Context allocation failed");
         auto* ctx = context.get();
 
+        const ggml_type kv_type = int8 ? GGML_TYPE_I8 : GGML_TYPE_F16;
         auto* k0 = ggml_new_tensor_2d(
-            ctx, GGML_TYPE_F16, D, ROWS);
+            ctx, kv_type, D, ROWS);
         auto* v0 = ggml_new_tensor_2d(
-            ctx, GGML_TYPE_F16, D, ROWS);
+            ctx, kv_type, D, ROWS);
 
-        const size_t rb = D * sizeof(ggml_fp16_t);
+        const size_t rb = D * ggml_type_size(kv_type);
 
         auto* k = ggml_view_3d(
             ctx, k0, D, ROWS-P, HK, rb, P*rb, 0);
@@ -71,12 +75,15 @@ int main() {
         auto* qsa_step = ggml_new_tensor_1d(
             ctx, GGML_TYPE_I32, 4);
 
+        auto* k_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
+        auto* v_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
+
         auto* out = ggml_flash_attn_ext_rows(
             ctx, q, k, v, mask, ids,
             1.0f / std::sqrt(float(D)), 0.0f, 0.0f);
 
         strata_paged_kv::attach(
-            out, page_table, qsa_step);
+            out, page_table, qsa_step, k_scale, v_scale);
 
         ggml_prec_set_acc(out, GGML_PREC_F32);
 
@@ -123,10 +130,47 @@ int main() {
             }
         }
 
-        ggml_backend_tensor_set(
-            k0, keys.data(), 0, keys.size()*2);
-        ggml_backend_tensor_set(
-            v0, vals.data(), 0, vals.size()*2);
+        std::vector<int8_t> key_codes, value_codes;
+        std::vector<ggml_fp16_t> key_scales, value_scales;
+        auto quantize = [](const auto& source, auto& codes, auto& scales) {
+            codes.resize(source.size());
+            scales.resize(source.size() / 64);
+            for (size_t group = 0; group < scales.size(); ++group) {
+                float peak = 0;
+                for (size_t d = 0; d < 64; ++d) {
+                    peak = std::max(peak, std::abs(ggml_fp16_to_fp32(source[group * 64 + d])));
+                }
+                scales[group] = ggml_fp32_to_fp16(peak / 127.0f);
+                const float scale = ggml_fp16_to_fp32(scales[group]);
+                for (size_t d = 0; d < 64; ++d) {
+                    const size_t i = group * 64 + d;
+                    const float code = scale == 0 ? 0 : std::nearbyint(ggml_fp16_to_fp32(source[i]) / scale);
+                    codes[i] = static_cast<int8_t>(std::clamp(code, -127.0f, 127.0f));
+                }
+            }
+        };
+        auto upload = [](ggml_tensor* tensor, const auto& data) {
+            ggml_backend_tensor_set(tensor, data.data(), 0, ggml_nbytes(tensor));
+        };
+        if (int8) {
+            quantize(keys, key_codes, key_scales);
+            quantize(vals, value_codes, value_scales);
+            upload(k0, key_codes);
+            upload(v0, value_codes);
+            upload(k_scale, key_scales);
+            upload(v_scale, value_scales);
+        } else {
+            upload(k0, keys);
+            upload(v0, vals);
+        }
+        auto load_key = [&](size_t i) {
+            return int8 ? float(key_codes[i]) * ggml_fp16_to_fp32(key_scales[i / 64]) :
+                          ggml_fp16_to_fp32(keys[i]);
+        };
+        auto load_value = [&](size_t i) {
+            return int8 ? float(value_codes[i]) * ggml_fp16_to_fp32(value_scales[i / 64]) :
+                          ggml_fp16_to_fp32(vals[i]);
+        };
 
         std::vector<int32_t> pages(PAGES);
         std::vector<int32_t> logical(CELLS);
@@ -229,8 +273,7 @@ int main() {
 
                         for (int d=0; d<D; ++d) {
                             dot += double(query[h*D+d])
-                                * ggml_fp16_to_fp32(
-                                    keys[size_t(row)*D+d]);
+                                * load_key(size_t(row)*D+d);
                         }
 
                         scores[i] = dot/std::sqrt(double(D));
@@ -254,8 +297,7 @@ int main() {
 
                         for (int d=0; d<D; ++d) {
                             reference[d] += weight
-                                * ggml_fp16_to_fp32(
-                                    vals[size_t(row)*D+d]);
+                                * load_value(size_t(row)*D+d);
                         }
                     }
 
@@ -354,8 +396,7 @@ int main() {
                             (pages[expected_cell/P]*HK+kh)*P
                             + expected_cell%P;
 
-                        expected = ggml_fp16_to_fp32(
-                            vals[size_t(row)*D+d]);
+                        expected = load_value(size_t(row)*D+d);
                     }
 
                     const double actual = result[h*D+d];
@@ -434,24 +475,30 @@ int main() {
             << uint64_t(negative_cases)*H*D << '\n'
             << "NEGATIVE_PAGED_KV_ORACLE=PASS\n";
 
-        std::vector<ggml_fp16_t> readback(ROWS*D);
-
-        ggml_backend_tensor_get(
-            k0, readback.data(), 0, readback.size()*2);
-        require(readback == keys, "K pool modified");
-
-        ggml_backend_tensor_get(
-            v0, readback.data(), 0, readback.size()*2);
-        require(readback == vals, "V pool modified");
+        auto check_readback = [](ggml_tensor* tensor, const auto& data) {
+            auto readback = data;
+            ggml_backend_tensor_get(tensor, readback.data(), 0, ggml_nbytes(tensor));
+            require(readback == data, "KV storage modified");
+        };
+        if (int8) {
+            check_readback(k0, key_codes);
+            check_readback(v0, value_codes);
+            check_readback(k_scale, key_scales);
+            check_readback(v_scale, value_scales);
+        } else {
+            check_readback(k0, keys);
+            check_readback(v0, vals);
+        }
 
         require(cases == 104, "Unexpected case count");
         require(checked == 638976, "Unexpected value count");
 
         std::cout
+            << "PAGED_KV_FORMAT=" << (int8 ? "INT8_BLOCK_64" : "FP16") << '\n'
             << "PAGED_KV_CASES=" << cases << '\n'
             << "VERIFIED_VALUES=" << checked << '\n'
             << "MAX_ABS_ERROR=" << max_error << '\n'
-            << "EXPLICIT_KV_UPLOADS=2\n"
+            << "EXPLICIT_KV_UPLOADS=" << (int8 ? 4 : 2) << '\n'
             << "KV_POOL_READBACK=BYTE_EXACT\n"
             << "DYNAMIC_PAGE_TABLE=PASS\n"
             << "GPU_LOGICAL_IDS=PASS\n"
