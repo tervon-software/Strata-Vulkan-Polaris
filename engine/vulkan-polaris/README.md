@@ -1544,3 +1544,13 @@ prefill output. Attention and gating run in the same graph.
 RX 570, RADV POLARIS10: all three gated Prompt tests passed against
 the CPU oracle for FP16, INT8 block-64, and K8V4. Tests also cover
 invalid-step isolation and recovery.
+
+## QSA output projection in the Vulkan graph — 2026-12-10
+
+Attention, output gating, and the output matrix multiplication run in
+one Vulkan graph. The projection flattens the attention heads per token.
+RX 570, RADV POLARIS10: all three projected Prompt tests passed against
+the CPU oracle with synthetic FP16 weights and FP16, INT8 block-64, or
+K8V4 KV storage. Tests cover invalid-step isolation and recovery.
+
+Real model weights and end-to-end inference remain pending.

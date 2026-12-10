@@ -46,6 +46,11 @@ ggml_tensor* paged_attention(ggml_context* context,
 ggml_tensor* qsa_output_gate(ggml_context* context, ggml_tensor* attention,
                               ggml_tensor* projection);
 
+// Flattens the output heads per token and applies the output weights.
+ggml_tensor* qsa_output_projection(ggml_context* context, ggml_tensor* attention,
+                                   ggml_tensor* weights);
+
+
 
 
 // Owns one completion event. Backend, graph and its tensors must outlive

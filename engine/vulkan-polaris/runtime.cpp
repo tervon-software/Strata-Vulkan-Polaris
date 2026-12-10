@@ -128,6 +128,16 @@ ggml_tensor* qsa_output_gate(ggml_context* context, ggml_tensor* attention,
     return ggml_mul(context, attention, ggml_sigmoid(context, ggml_cont(context, gate)));
 }
 
+ggml_tensor* qsa_output_projection(ggml_context* context, ggml_tensor* attention,
+                                   ggml_tensor* weights) {
+    GGML_ASSERT(ggml_is_contiguous(attention));
+    GGML_ASSERT(weights->ne[2] == 1 && weights->ne[3] == 1);
+    const int64_t channels = attention->ne[0] * attention->ne[1];
+    const int64_t tokens = attention->ne[2] * attention->ne[3];
+    GGML_ASSERT(weights->ne[0] == channels);
+    return ggml_mul_mat(context, weights, ggml_reshape_2d(context, attention, channels, tokens));
+}
+
 AsyncGraph::AsyncGraph(ggml_backend_t backend)
     : backend_(backend),
       completion_(backend ? ggml_backend_event_new(ggml_backend_get_device(backend)) : nullptr) {}
