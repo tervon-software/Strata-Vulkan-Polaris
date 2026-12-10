@@ -1468,3 +1468,30 @@ Validation on AMD Radeon RX 570, RADV POLARIS10, Wave64:
 DIRECT_PAGED_K8V4=PASS
 
 Validation covers single-query decode on Polaris using the RX 570.
+
+## Prompt Attention — batched direct paged KV — 2026-12-10
+
+Branch: work/vulkan-polaris.
+Parent Strata commit: 29c3af4e3a243be08db144c100d3b9712bb0ff60.
+Pinned Vulkan donor: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+- Indexed Attention uses one GGML slice per prompt token. Each slice
+  has its own selected KV IDs and QsaStep and shares the GPU page table.
+- The Vulkan path reads paged FP16, INT8 block-64, and K8V4 storage.
+  K8V4 applies the inverse FWHT256 to the Attention output.
+- Tests use eight slices with different selections and widths from 1
+  to 2051. Each format checks the CPU oracle, isolation of one invalid
+  QsaStep, and recovery after restoring that step.
+
+Validation on AMD Radeon RX 570, RADV POLARIS10, Wave64:
+
+- Optimized Vulkan build: PASS.
+- Full Strata regression: 36/36 PASS in 37.86 s.
+- FP16 and INT8: 147456 verified values each, max absolute error 1.78814e-07.
+- K8V4: 147456 verified values, max absolute error 2.38419e-07.
+- FLASH_ATTN_EXT profiling: three operation records per format.
+
+VULKAN_PROMPT_ATTENTION=PASS
+
+Validation covers the batched Attention operation. Native asynchronous
+runtime integration and full-model inference remain pending.

@@ -69,7 +69,7 @@ index 4887152cfab47bb81773709b41e9fbd62a33edc2..911429e0d94271c44c76a003deaf47f3
      std::map<vk_xe_fa_pipeline_state, vk_pipeline> pipeline_xe_fa_prefill;
      vk_pipeline pipeline_count_experts;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index c5cf921c14b78ae71c2846d16719de1cbfa26551..da966451b1db8feed7c46d0169807b2b3b700c22 100644
+index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc00545bcf 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -1,3 +1,4 @@
@@ -393,18 +393,27 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..da966451b1db8feed7c46d0169807b2b
          return false;
      }
  
-@@ -17807,6 +17905,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17807,6 +17905,19 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
              }
          case GGML_OP_FLASH_ATTN_EXT:
              {
 +                if (!strata_paged_kv::valid(op)) {
 +                    return false;
 +                }
++                if (strata_paged_kv::enabled(op)) {
++                    const auto& limits = device->properties.limits;
++                    const uint64_t slices = uint64_t(op->src[0]->ne[3]);
++                    if (slices > limits.maxComputeWorkGroupCount[2] ||
++                        (op->src[2]->type == GGML_TYPE_Q4_0 &&
++                         slices * uint64_t(op->src[0]->ne[2]) > limits.maxComputeWorkGroupCount[0])) {
++                        return false;
++                    }
++                }
 +
                  if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
                      return false;
                  }
-@@ -17876,7 +17978,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17876,7 +17987,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                          return false;
                      }
                  };
@@ -419,10 +428,10 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..da966451b1db8feed7c46d0169807b2b
                  if ((op->src[1]->type == GGML_TYPE_BF16) != (op->src[2]->type == GGML_TYPE_BF16)) {
 diff --git a/ggml/src/ggml-vulkan/strata_paged_kv.hpp b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..394c7ec5549772af14f9d1c8feae3d000fdf266f
+index 0000000000000000000000000000000000000000..b27134fd4ef07bdaa72dff87f8604263bc354a78
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,139 @@
 +#pragma once
 +
 +#include "../ggml-impl.h"
@@ -478,14 +487,17 @@ index 0000000000000000000000000000000000000000..394c7ec5549772af14f9d1c8feae3d00
 +    if (q->ne[0] != 256 ||
 +        q->ne[1] != 1 ||
 +        q->ne[2] != 24 ||
-+        q->ne[3] != 1) {
++        q->ne[3] < 1 ||
++        q->ne[3] > UINT32_MAX / (24u * 256u)) {
 +        return false;
 +    }
 +
 +    if (ids->ne[0] < 1 ||
 +        ids->ne[0] > 2051 ||
-+        ggml_nelements(ids) != ids->ne[0] ||
-+        ggml_nelements(step) != 4 ||
++        ids->ne[1] != q->ne[3] ||
++        ids->ne[2] != 1 || ids->ne[3] != 1 ||
++        step->ne[0] != 4 || step->ne[1] != q->ne[3] ||
++        step->ne[2] != 1 || step->ne[3] != 1 ||
 +        ggml_nelements(pages) != pages->ne[0] ||
 +        pages->ne[0] < 1) {
 +        return false;
@@ -699,7 +711,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..f0ac98a65b920d45b19d6aba08b20e20
                      uint coord = vcol * v_stride * BLOCK_SIZE_V + 4 * (d * D_split + d_tid);
                      uint ib = coord / BLOCK_SIZE_V;
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
-index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c01793da37 100644
+index 848798895008e4e4ca331f6ae272562ddc7ef91d..e4aef857844041d28fb0a7e8ad5b4f342f7c62d5 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn_base.glsl
 @@ -36,6 +36,7 @@ const bool FLIP            = (Flags & 64) != 0;
@@ -710,7 +722,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
  const bool GATHER_KV       = USE_SPARSE || USE_KV_ROWS;
  
  // Round up head sizes to a multiple of 16, for coopmat1/coopmat2 paths
-@@ -100,6 +101,63 @@ layout (binding = 7) readonly buffer KI {int32_t data_kv_indices[];};
+@@ -100,6 +101,61 @@ layout (binding = 7) readonly buffer KI {int32_t data_kv_indices[];};
  layout (binding = 8) readonly buffer BT {float data_bias_table[];};
  layout (binding = 9) readonly buffer BI {int32_t data_bias_idx[];};
  
@@ -729,16 +741,17 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
 +    return USE_STRATA_PAGED;
 +}
 +
-+uint strata_resolve_kv_row(uint lin, uint base)
++uint strata_resolve_kv_row(uint lin, uint base, uint slice)
 +{
-+    if (data_strata_step.length() < 4) {
++    if (slice >= uint(data_strata_step.length()) / 4u) {
 +        return STRATA_KV_INVALID;
 +    }
 +
-+    int pos = data_strata_step[0];
-+    int n_kv = data_strata_step[1];
-+    int n_bid = data_strata_step[2];
-+    int width = data_strata_step[3];
++    const uint step_base = slice * 4u;
++    int pos = data_strata_step[step_base];
++    int n_kv = data_strata_step[step_base + 1u];
++    int n_bid = data_strata_step[step_base + 2u];
++    int width = data_strata_step[step_base + 3u];
 +
 +    if (pos < 0 || n_kv <= 0 ||
 +        pos != n_kv - 1 ||
@@ -747,17 +760,14 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
 +        return STRATA_KV_INVALID;
 +    }
 +
-+    if (!strata_kv_active(
-+            lin, p.KV,
-+            data_strata_step[3],
-+            data_strata_step[1])) {
++    if (!strata_kv_active(lin, p.KV, width, n_kv)) {
 +        return STRATA_KV_INVALID;
 +    }
 +
 +    int cell = data_kv_indices[base + lin];
 +
 +    if (!strata_kv_logical_valid(
-+            cell, data_strata_step[1],
++            cell, n_kv,
 +            uint(data_strata_pages.length()))) {
 +        return STRATA_KV_INVALID;
 +    }
@@ -774,7 +784,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
  // Use -FLT_MAX/2 rather than -inf to reduce the possibility of NaNs, e.g. when computing Mold-M.
  #define NEG_FLT_MAX_OVER_2 uintBitsToFloat(0xFEFFFFFF)
  // Lowest finite f16, mask value for inactive sparse KV slots
-@@ -279,7 +337,15 @@ bool fa_kv_index(uint lin, out uint kv_col) {
+@@ -279,7 +335,15 @@ bool fa_kv_index(uint lin, out uint kv_col) {
              kv_col = 0;
              return false;
          }
@@ -783,7 +793,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
 +
 +        if (strata_paged_enabled()) {
 +            idx = strata_resolve_kv_row(
-+                lin, kv_indices_base);
++                lin, kv_indices_base, iq3);
 +        } else {
 +            idx = uint(
 +                data_kv_indices[kv_indices_base + lin]);
@@ -791,7 +801,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
          bool valid = idx < p.n_kv_cache;
          kv_col = valid ? idx : 0;
          return valid;
-@@ -317,7 +383,15 @@ void fa_kv_rows_load(const uint32_t j) {
+@@ -317,7 +381,15 @@ void fa_kv_rows_load(const uint32_t j) {
          const uint32_t idx = c + gl_LocalInvocationIndex;
          if (idx < kv_rows_sh_size) {
              const uint32_t lin = kv_rows_sh_base + idx;
@@ -800,7 +810,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
 +
 +            if (strata_paged_enabled()) {
 +                row = strata_resolve_kv_row(
-+                    lin, kv_indices_base);
++                    lin, kv_indices_base, iq3);
 +            } else if (lin < KV) {
 +                row = uint(
 +                    data_kv_indices[kv_indices_base + lin]);
@@ -808,7 +818,7 @@ index 848798895008e4e4ca331f6ae272562ddc7ef91d..a23acea4009108cbbe9def49f799d4c0
              kv_rows_sh[idx] = row < p.n_kv_cache ? row : FA_KV_ROW_INVALID;
          }
      }
-@@ -326,6 +400,11 @@ void fa_kv_rows_load(const uint32_t j) {
+@@ -326,6 +398,11 @@ void fa_kv_rows_load(const uint32_t j) {
  #endif
  
  bool fa_mask_index(uint lin, out uint mask_col) {

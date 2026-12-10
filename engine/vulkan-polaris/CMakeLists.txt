@@ -358,3 +358,16 @@ add_test(
 set_tests_properties(
     strata_vulkan_polaris_paged_kv_k8v4
     PROPERTIES TIMEOUT 600)
+
+foreach(format fp16 int8 k8v4)
+    set(prompt_args --prompt)
+    if(NOT format STREQUAL "fp16")
+        list(APPEND prompt_args --${format})
+    endif()
+    add_test(
+        NAME strata_vulkan_polaris_prompt_${format}
+        COMMAND strata-vulkan-paged-kv-smoke ${prompt_args})
+    set_tests_properties(
+        strata_vulkan_polaris_prompt_${format}
+        PROPERTIES TIMEOUT 600)
+endforeach()

@@ -36,10 +36,18 @@ static void require(bool ok, const char* message) {
 
 int main(int argc, char** argv) {
     try {
-        const bool int8 = argc == 2 && std::string_view(argv[1]) == "--int8";
-        const bool hybrid = argc == 2 && std::string_view(argv[1]) == "--k8v4";
+        bool int8 = false;
+        bool hybrid = false;
+        bool prompt = false;
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg(argv[i]);
+            if (arg == "--int8" && !int8 && !hybrid) int8 = true;
+            else if (arg == "--k8v4" && !int8 && !hybrid) hybrid = true;
+            else if (arg == "--prompt" && !prompt) prompt = true;
+            else throw std::runtime_error("Usage: paged_kv_smoke [--int8|--k8v4] [--prompt]");
+        }
         const bool quantized_k = int8 || hybrid;
-        require(argc == 1 || quantized_k, "Usage: paged_kv_smoke [--int8|--k8v4]");
+        const int slices = prompt ? 8 : 1;
         constexpr int D = 256;
         constexpr int H = 24;
         constexpr int HK = 2;
@@ -81,17 +89,17 @@ int main(int argc, char** argv) {
             ctx, v0, D, ROWS-P, HK, vb, P*vb, 0);
 
         auto* q = ggml_new_tensor_4d(
-            ctx, GGML_TYPE_F32, D, 1, H, 1);
+            ctx, GGML_TYPE_F32, D, 1, H, slices);
         auto* ids = ggml_new_tensor_2d(
-            ctx, GGML_TYPE_I32, WIDTH, 1);
+            ctx, GGML_TYPE_I32, WIDTH, slices);
         auto* mask = ggml_new_tensor_4d(
             ctx, GGML_TYPE_F16, WIDTH, 1, 1, 1);
 
         auto* page_table = ggml_new_tensor_1d(
             ctx, GGML_TYPE_I32, PAGES);
 
-        auto* qsa_step = ggml_new_tensor_1d(
-            ctx, GGML_TYPE_I32, 4);
+        auto* qsa_step = ggml_new_tensor_2d(
+            ctx, GGML_TYPE_I32, 4, slices);
 
         auto* k_scale = quantized_k ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
         auto* v_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
@@ -210,6 +218,103 @@ int main(int argc, char** argv) {
             return int8 ? float(value_codes[i]) * ggml_fp16_to_fp32(value_scales[i / 64]) :
                           ggml_fp16_to_fp32(vals[i]);
         };
+
+        if (prompt) {
+            const int widths[] = {1, 4, 63, 64, 65, 257, 2049, WIDTH};
+            std::vector<int32_t> pages(PAGES);
+            std::iota(pages.begin(), pages.end(), 0);
+            std::shuffle(pages.begin(), pages.end(), rng);
+            std::vector<int32_t> ids_by_slice(size_t(slices) * WIDTH, INT32_MAX);
+            std::vector<int32_t> steps(size_t(slices) * 4);
+            std::vector<ggml_fp16_t> masks(WIDTH, ggml_fp32_to_fp16(0.0f));
+            std::vector<float> query(size_t(slices) * H * D);
+            std::vector<float> result(query.size());
+            std::vector<float> reference(query.size());
+            std::vector<int32_t> cells(CELLS);
+            std::vector<int> rows(WIDTH);
+            std::vector<double> scores(WIDTH);
+            for (float& x : query) x = random(rng);
+
+            for (int token = 0; token < slices; ++token) {
+                const int width = widths[token];
+                const int n_kv = width == WIDTH ? CELLS : width;
+                const size_t id_base = size_t(token) * WIDTH;
+                const size_t step_base = size_t(token) * 4;
+                steps[step_base] = n_kv - 1;
+                steps[step_base + 1] = n_kv;
+                steps[step_base + 2] = n_kv / 4;
+                steps[step_base + 3] = width;
+
+                std::iota(cells.begin(), cells.begin() + n_kv, 0);
+                std::shuffle(cells.begin(), cells.begin() + n_kv, rng);
+                std::copy_n(cells.begin(), width, ids_by_slice.begin() + id_base);
+                for (int h = 0; h < H; ++h) {
+                    const size_t q_base = (size_t(token) * H + h) * D;
+                    const int kh = h / (H / HK);
+                    double peak = -INFINITY;
+                    for (int i = 0; i < width; ++i) {
+                        const int cell = cells[i];
+                        rows[i] = (pages[cell / P] * HK + kh) * P + cell % P;
+                        double dot = 0;
+                        for (int d = 0; d < D; ++d) {
+                            dot += double(query[q_base + d]) * load_key(size_t(rows[i]) * D + d);
+                        }
+                        scores[i] = dot / std::sqrt(double(D));
+                        peak = std::max(peak, scores[i]);
+                    }
+                    double total = 0;
+                    for (int i = 0; i < width; ++i) {
+                        scores[i] = std::exp(scores[i] - peak);
+                        total += scores[i];
+                    }
+                    for (int d = 0; d < D; ++d) {
+                        double sum = 0;
+                        for (int i = 0; i < width; ++i) {
+                            sum += scores[i] * load_value(size_t(rows[i]) * D + d);
+                        }
+                        reference[q_base + d] = float(sum / total);
+                    }
+                }
+            }
+
+            upload(page_table, pages);
+            upload(ids, ids_by_slice);
+            upload(mask, masks);
+            upload(q, query);
+
+            constexpr int invalid = 3;
+            const size_t invalid_position = size_t(invalid) * 4;
+            const int32_t saved_position = steps[invalid_position];
+            float max_error = 0;
+            for (int pass = 0; pass < 3; ++pass) {
+                steps[invalid_position] = pass == 1 ? -1 : saved_position;
+                upload(qsa_step, steps);
+                require(ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS,
+                        "Prompt graph failed");
+                synchronize(backend.get());
+                ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
+                for (size_t i = 0; i < result.size(); ++i) {
+                    const size_t token = i / (H * D);
+                    const bool invalid_slice = pass == 1 && token == invalid;
+                    const float expected = invalid_slice ? 0 : reference[i];
+                    const float error = std::abs(result[i] - expected);
+                    if (!std::isfinite(result[i]) || (invalid_slice ? error != 0 : error > 3e-5f)) {
+                        std::cerr << "pass=" << pass << " token=" << token
+                                  << " element=" << i % (H * D)
+                                  << " expected=" << expected << " actual=" << result[i] << '\n';
+                        throw std::runtime_error("Prompt oracle mismatch");
+                    }
+                    max_error = std::max(max_error, error);
+                }
+            }
+            std::cout << "PROMPT_SLICES=" << slices << '\n'
+                      << "VERIFIED_VALUES=" << 3 * result.size() << '\n'
+                      << "MAX_ABS_ERROR=" << max_error << '\n'
+                      << "PROMPT_CPU_ORACLE=PASS\n"
+                      << "INVALID_STEP_SLICE_ISOLATION=PASS\n"
+                      << "PROMPT_RECOVERY=PASS\n";
+            return 0;
+        }
 
         std::vector<int32_t> pages(PAGES);
         std::vector<int32_t> logical(CELLS);
