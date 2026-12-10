@@ -41,6 +41,12 @@ ggml_tensor* paged_attention(ggml_context* context,
                              const PagedAttentionInputs& inputs,
                              float scale);
 
+// projection stores [Q | gate] for each head. Returns FP32 for the output
+// projection. The caller can cast to FP16 at the prefill boundary.
+ggml_tensor* qsa_output_gate(ggml_context* context, ggml_tensor* attention,
+                              ggml_tensor* projection);
+
+
 
 // Owns one completion event. Backend, graph and its tensors must outlive
 // an outstanding submission. Use from the backend's owning thread.

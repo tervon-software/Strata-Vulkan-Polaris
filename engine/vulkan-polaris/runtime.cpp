@@ -111,6 +111,23 @@ ggml_tensor* paged_attention(ggml_context* context,
     return out;
 }
 
+ggml_tensor* qsa_output_gate(ggml_context* context, ggml_tensor* attention,
+                              ggml_tensor* projection) {
+    GGML_ASSERT(attention->type == GGML_TYPE_F32);
+    GGML_ASSERT(projection->type == GGML_TYPE_F32);
+    GGML_ASSERT(ggml_is_contiguous(projection));
+    const auto* shape = attention->ne;
+    GGML_ASSERT(projection->ne[0] == 2 * shape[0]);
+    for (int axis = 1; axis < GGML_MAX_DIMS; ++axis) {
+        GGML_ASSERT(projection->ne[axis] == shape[axis]);
+    }
+    auto* gate = ggml_view_4d(
+        context, projection, shape[0], shape[1], shape[2], shape[3],
+        projection->nb[1], projection->nb[2], projection->nb[3],
+        size_t(shape[0]) * sizeof(float));
+    return ggml_mul(context, attention, ggml_sigmoid(context, ggml_cont(context, gate)));
+}
+
 AsyncGraph::AsyncGraph(ggml_backend_t backend)
     : backend_(backend),
       completion_(backend ? ggml_backend_event_new(ggml_backend_get_device(backend)) : nullptr) {}

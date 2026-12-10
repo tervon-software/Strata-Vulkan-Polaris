@@ -371,7 +371,11 @@ foreach(format fp16 int8 k8v4)
     add_test(
         NAME strata_vulkan_polaris_prompt_${format}
         COMMAND strata-vulkan-paged-kv-smoke ${prompt_args})
+    add_test(
+        NAME strata_vulkan_polaris_prompt_gated_${format}
+        COMMAND strata-vulkan-paged-kv-smoke ${prompt_args} --gate)
     set_tests_properties(
         strata_vulkan_polaris_prompt_${format}
+        strata_vulkan_polaris_prompt_gated_${format}
         PROPERTIES TIMEOUT 600)
 endforeach()

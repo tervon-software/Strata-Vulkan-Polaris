@@ -1534,3 +1534,13 @@ reports VRAM and PCI identity, and verifies asynchronous event completion.
 
 RX 570, RADV POLARIS10: POLARIS_PROBE=PASS without a device override.
 Detected Vulkan0, PCI 0000:03:00.0, and 8589934592 bytes of VRAM.
+
+## QSA output gate in the Vulkan graph — 2026-12-10
+
+The runtime reads the gate half of the packed per-head Q projection
+and applies sigmoid(gate) to the GPU Attention result before the FP16
+prefill output. Attention and gating run in the same graph.
+
+RX 570, RADV POLARIS10: all three gated Prompt tests passed against
+the CPU oracle for FP16, INT8 block-64, and K8V4. Tests also cover
+invalid-step isolation and recovery.

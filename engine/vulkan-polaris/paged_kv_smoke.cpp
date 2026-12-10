@@ -38,14 +38,17 @@ int main(int argc, char** argv) {
         bool int8 = false;
         bool hybrid = false;
         bool prompt = false;
+        bool gated = false;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--int8" && !int8 && !hybrid) int8 = true;
             else if (arg == "--k8v4" && !int8 && !hybrid) hybrid = true;
             else if (arg == "--prompt" && !prompt) prompt = true;
-            else throw std::runtime_error("Usage: paged_kv_smoke [--int8|--k8v4] [--prompt]");
+            else if (arg == "--gate" && !gated) gated = true;
+            else throw std::runtime_error("Usage: paged_kv_smoke [--int8|--k8v4] [--prompt [--gate]]");
         }
         const bool quantized_k = int8 || hybrid;
+        require(!gated || prompt, "--gate requires --prompt");
         const int slices = prompt ? 8 : 1;
         constexpr int D = 256;
         constexpr int H = 24;
@@ -107,6 +110,13 @@ int main(int argc, char** argv) {
             ctx, {q, k, v, mask, ids, page_table, qsa_step, k_scale, v_scale},
             1.0f / std::sqrt(float(D)));
 
+        auto* attention_node = out;
+        ggml_tensor* projection = nullptr;
+        if (gated) {
+            projection = ggml_new_tensor_4d(ctx, GGML_TYPE_F32, 2 * D, H, 1, slices);
+            out = ggml_cast(ctx, qsa_output_gate(ctx, out, projection), GGML_TYPE_F16);
+        }
+
         auto* graph = ggml_new_graph(ctx);
         ggml_build_forward_expand(graph, out);
 
@@ -118,7 +128,7 @@ int main(int argc, char** argv) {
         require(bool(buffer), "GPU allocation failed");
 
         require(
-            ggml_backend_supports_op(backend.get(), out),
+            ggml_backend_supports_op(backend.get(), attention_node),
             "GPU paged Attention unsupported");
 
         std::mt19937 rng(0x53545241);
@@ -229,6 +239,19 @@ int main(int argc, char** argv) {
             std::vector<int> rows(WIDTH);
             std::vector<double> scores(WIDTH);
             for (float& x : query) x = random(rng);
+            std::vector<float> q_full;
+            std::vector<ggml_fp16_t> half_result;
+            if (gated) {
+                q_full.resize(2 * query.size());
+                half_result.resize(query.size());
+                for (size_t i = 0; i < query.size(); ++i) {
+                    const size_t base = (i / D) * (2 * D) + i % D;
+                    q_full[base] = query[i];
+                    q_full[base + D] = random(rng) * 24.0f;
+                }
+                upload(projection, q_full);
+            }
+
 
             for (int token = 0; token < slices; ++token) {
                 const int width = widths[token];
@@ -267,7 +290,14 @@ int main(int argc, char** argv) {
                         for (int i = 0; i < width; ++i) {
                             sum += scores[i] * load_value(size_t(rows[i]) * D + d);
                         }
-                        reference[q_base + d] = float(sum / total);
+                        const float value = float(sum / total);
+                        if (gated) {
+                            const float gate = q_full[(q_base / D) * (2 * D) + D + d];
+                            reference[q_base + d] =
+                                ggml_fp16_to_fp32(ggml_fp32_to_fp16(value / (1.0f + std::exp(-gate))));
+                        } else {
+                            reference[q_base + d] = value;
+                        }
                     }
                 }
             }
@@ -289,13 +319,20 @@ int main(int argc, char** argv) {
                 require(attention.submit(graph) == GGML_STATUS_FAILED,
                         "An outstanding prompt submission was overwritten");
                 attention.wait();
-                ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
+                if (gated) {
+                    ggml_backend_tensor_get(out, half_result.data(), 0, ggml_nbytes(out));
+                    std::transform(half_result.begin(), half_result.end(), result.begin(),
+                                   ggml_fp16_to_fp32);
+                } else {
+                    ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
+                }
                 for (size_t i = 0; i < result.size(); ++i) {
                     const size_t token = i / (H * D);
                     const bool invalid_slice = pass == 1 && token == invalid;
                     const float expected = invalid_slice ? 0 : reference[i];
                     const float error = std::abs(result[i] - expected);
-                    if (!std::isfinite(result[i]) || (invalid_slice ? error != 0 : error > 3e-5f)) {
+                    const float tolerance = gated ? std::max(3e-5f, std::abs(expected) / 1024.0f) : 3e-5f;
+                    if (!std::isfinite(result[i]) || (invalid_slice ? error != 0 : error > tolerance)) {
                         std::cerr << "pass=" << pass << " token=" << token
                                   << " element=" << i % (H * D)
                                   << " expected=" << expected << " actual=" << result[i] << '\n';
@@ -311,6 +348,7 @@ int main(int argc, char** argv) {
                       << "INVALID_STEP_SLICE_ISOLATION=PASS\n"
                       << "PROMPT_RECOVERY=PASS\n"
                       << "PROMPT_ASYNC_COMPLETION=PASS\n";
+            if (gated) std::cout << "PROMPT_GPU_OUTPUT_GATE=PASS\n";
             return 0;
         }
 
