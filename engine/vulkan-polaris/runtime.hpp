@@ -24,4 +24,24 @@ bool memory_info(ggml_backend_dev_t device,
 
 void synchronize(ggml_backend_t backend);
 
+// Owns one completion event. Backend, graph and its tensors must outlive
+// an outstanding submission. Use from the backend's owning thread.
+class AsyncGraph {
+public:
+    explicit AsyncGraph(ggml_backend_t backend);
+    ~AsyncGraph();
+
+    AsyncGraph(const AsyncGraph&) = delete;
+    AsyncGraph& operator=(const AsyncGraph&) = delete;
+
+    ggml_status submit(ggml_cgraph* graph);
+    void wait();
+
+private:
+    ggml_backend_t backend_;
+    ggml_backend_event_t completion_;
+    bool pending_ = false;
+};
+
+
 }

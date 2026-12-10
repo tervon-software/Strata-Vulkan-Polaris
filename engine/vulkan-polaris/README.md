@@ -1495,3 +1495,22 @@ VULKAN_PROMPT_ATTENTION=PASS
 
 Validation covers the batched Attention operation. Native asynchronous
 runtime integration and full-model inference remain pending.
+
+## Vulkan Attention runtime — asynchronous graph completion — 2026-12-10
+
+Branch: work/vulkan-polaris.
+Parent Strata commit: a5e796bf0390c1af3323ffd2a03248e8961dab8b.
+
+- AsyncGraph submits one GGML graph and records a Vulkan completion event.
+- A second submission on the same object is rejected until the pending
+  event is waited on. The backend, graph and tensors outlive the submission.
+- Prompt and Decode tests use the shared runtime and wait for the event
+  before reading the Attention output.
+
+Validation on AMD Radeon RX 570, RADV POLARIS10, Wave64:
+full Strata regression 36/36 PASS in 37.12 s.
+
+VULKAN_ASYNC_ATTENTION_RUNTIME=PASS
+
+Validation covers the isolated Vulkan runtime. Native engine graph
+integration and full-model inference remain pending.

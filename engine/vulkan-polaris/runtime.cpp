@@ -98,4 +98,32 @@ void synchronize(ggml_backend_t backend) {
         ggml_backend_synchronize(backend);
 }
 
+AsyncGraph::AsyncGraph(ggml_backend_t backend)
+    : backend_(backend),
+      completion_(backend ? ggml_backend_event_new(ggml_backend_get_device(backend)) : nullptr) {}
+
+AsyncGraph::~AsyncGraph() {
+    wait();
+    if (completion_) ggml_backend_event_free(completion_);
+}
+
+ggml_status AsyncGraph::submit(ggml_cgraph* graph) {
+    if (!completion_ || !graph || pending_) return GGML_STATUS_FAILED;
+
+    const auto status = ggml_backend_graph_compute_async(backend_, graph);
+    if (status != GGML_STATUS_SUCCESS) {
+        ggml_backend_synchronize(backend_);
+        return status;
+    }
+    ggml_backend_event_record(completion_, backend_);
+    pending_ = true;
+    return GGML_STATUS_SUCCESS;
+}
+
+void AsyncGraph::wait() {
+    if (!pending_) return;
+    ggml_backend_event_synchronize(completion_);
+    pending_ = false;
+}
+
 }

@@ -219,6 +219,7 @@ int main(int argc, char** argv) {
                           ggml_fp16_to_fp32(vals[i]);
         };
 
+        AsyncGraph attention(backend.get());
         if (prompt) {
             const int widths[] = {1, 4, 63, 64, 65, 257, 2049, WIDTH};
             std::vector<int32_t> pages(PAGES);
@@ -289,9 +290,11 @@ int main(int argc, char** argv) {
             for (int pass = 0; pass < 3; ++pass) {
                 steps[invalid_position] = pass == 1 ? -1 : saved_position;
                 upload(qsa_step, steps);
-                require(ggml_backend_graph_compute(backend.get(), graph) == GGML_STATUS_SUCCESS,
-                        "Prompt graph failed");
-                synchronize(backend.get());
+                require(attention.submit(graph) == GGML_STATUS_SUCCESS,
+                        "Asynchronous prompt submission failed");
+                require(attention.submit(graph) == GGML_STATUS_FAILED,
+                        "An outstanding prompt submission was overwritten");
+                attention.wait();
                 ggml_backend_tensor_get(out, result.data(), 0, ggml_nbytes(out));
                 for (size_t i = 0; i < result.size(); ++i) {
                     const size_t token = i / (H * D);
@@ -312,7 +315,8 @@ int main(int argc, char** argv) {
                       << "MAX_ABS_ERROR=" << max_error << '\n'
                       << "PROMPT_CPU_ORACLE=PASS\n"
                       << "INVALID_STEP_SLICE_ISOLATION=PASS\n"
-                      << "PROMPT_RECOVERY=PASS\n";
+                      << "PROMPT_RECOVERY=PASS\n"
+                      << "PROMPT_ASYNC_COMPLETION=PASS\n";
             return 0;
         }
 
@@ -391,12 +395,11 @@ int main(int argc, char** argv) {
                     masks.size()*2);
 
                 require(
-                    ggml_backend_graph_compute(
-                        backend.get(), graph)
+                    attention.submit(graph)
                         == GGML_STATUS_SUCCESS,
                     "GPU graph failed");
 
-                synchronize(backend.get());
+                attention.wait();
 
                 ggml_backend_tensor_get(
                     out, result.data(), 0,
@@ -521,11 +524,11 @@ int main(int argc, char** argv) {
                 mask, masks.data(), 0, masks.size()*2);
 
             require(
-                ggml_backend_graph_compute(backend.get(), graph)
+                attention.submit(graph)
                     == GGML_STATUS_SUCCESS,
                 "Negative test graph failed");
 
-            synchronize(backend.get());
+            attention.wait();
 
             ggml_backend_tensor_get(
                 out, result.data(), 0, result.size()*4);
