@@ -1571,3 +1571,18 @@ REAL_MODEL_PROJECTION=PASS
 
 The Attention inputs are controlled test tensors. Full-model inference
 remains pending.
+
+## QSA input projections with real Qwen weights — 2026-12-10
+
+RX 570, RADV POLARIS10: the Vulkan graph projects eight controlled
+input vectors using the original Qwen3.8 Flash Next layer 3 weights.
+The test reads the Q, K, and V matrices from the first GGUF shard.
+
+- Q and gate, Q2_0, 2560 x 12288: 98304 values, max error 8.89772e-08.
+- K, Q3_K, 2560 x 512: 4096 values, max error 6.03386e-08.
+- V, Q5_K, 2560 x 512: 4096 values, max error 2.19938e-07.
+
+REAL_QSA_QKV_PROJECTIONS=PASS
+
+Q/K normalization and rotation, KV cache writes, and the complete QSA
+layer graph remain pending.

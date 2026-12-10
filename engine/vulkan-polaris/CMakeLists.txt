@@ -383,3 +383,6 @@ foreach(format fp16 int8 k8v4)
         strata_vulkan_polaris_prompt_projected_${format}
         PROPERTIES TIMEOUT 600)
 endforeach()
+
+add_executable(strata-vulkan-qsa-qkv-smoke qsa_qkv_smoke.cpp)
+target_link_libraries(strata-vulkan-qsa-qkv-smoke PRIVATE strata_vulkan_runtime)
