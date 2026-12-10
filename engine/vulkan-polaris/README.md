@@ -1586,3 +1586,15 @@ REAL_QSA_QKV_PROJECTIONS=PASS
 
 Q/K normalization and rotation, KV cache writes, and the complete QSA
 layer graph remain pending.
+
+## QSA layer graph with real Qwen weights — 2026-12-10
+
+RX 570, RADV POLARIS10: the layer 3 test uses real Qwen3.8 Flash Next
+Q/K/V, RMSNorm and output weights. Eight controlled inputs run through
+Q/K/V projection, weighted RMSNorm, text RoPE, GPU writes to the
+paged FP16 KV cache, Attention, output gating and output projection
+in one Vulkan graph. The CPU oracle checks 20480 output values.
+
+The layer run completed and the full regression passed: 43/43 in 40.59 s.
+The test supplies causal KV IDs. Native indexer integration and
+end-to-end full-model inference remain pending.
