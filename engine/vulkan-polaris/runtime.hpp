@@ -24,6 +24,24 @@ bool memory_info(ggml_backend_dev_t device,
 
 void synchronize(ggml_backend_t backend);
 
+// Maps live logical write cells through the same page table used by Attention.
+// The caller guarantees that each cell has a distinct valid physical destination.
+ggml_tensor* paged_fp16_write_rows(ggml_context* context, ggml_tensor* cells,
+                                   ggml_tensor* page_table, int64_t physical_pages);
+
+struct PagedKvViews {
+    ggml_tensor* key;
+    ggml_tensor* value;
+};
+
+// The caller owns persistent FP16 pools in page/head/cell/channel order.
+// physical_rows contains one unique destination per source row. The views
+// carry a graph dependency on the writes, so Attention sees the updated cache.
+PagedKvViews write_paged_fp16_kv(ggml_context* context,
+                                ggml_tensor* key_pool, ggml_tensor* value_pool,
+                                ggml_tensor* keys, ggml_tensor* values,
+                                ggml_tensor* physical_rows);
+
 struct PagedAttentionInputs {
     ggml_tensor* query;
     ggml_tensor* key;

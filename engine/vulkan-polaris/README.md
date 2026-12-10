@@ -1598,3 +1598,13 @@ in one Vulkan graph. The CPU oracle checks 20480 output values.
 The layer run completed and the full regression passed: 43/43 in 40.59 s.
 The test supplies causal KV IDs. Native indexer integration and
 end-to-end full-model inference remain pending.
+
+## GPU address calculation for FP16 paged KV writes
+
+RX 570, RADV POLARIS10: the real-weight QSA layer test passed with
+GPU-calculated write addresses and a permuted page table. KV writes
+and Attention use the same page table in one Vulkan graph.
+Full regression: 43/43 PASS in 42.31 s.
+
+The layer test still supplies causal KV selections. End-to-end use
+of this paged cache in the qwen4exp model graph remains pending.

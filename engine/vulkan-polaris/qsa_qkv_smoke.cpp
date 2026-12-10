@@ -91,14 +91,13 @@ int main(int argc, char** argv) {
         }
 
         std::array<Projection, 3> layer_weights{};
-        std::array<ggml_tensor*, 6> layer_inputs{};
+        std::array<ggml_tensor*, 5> layer_inputs{};
         ggml_tensor* layer_output = nullptr;
         constexpr std::array<int32_t, 2> page_table{1, 0};
         std::array<int32_t, tokens> positions{};
         std::iota(positions.begin(), positions.end(), 0);
         std::array<int32_t, tokens * tokens> indices{};
         std::array<int32_t, tokens * 4> steps{};
-        std::array<int32_t, tokens * kv_heads> cache_rows{};
         const auto row_for = [&](int token, int head) {
             return (page_table[token / page_size] * kv_heads + head) * page_size + token % page_size;
         };
@@ -138,14 +137,13 @@ int main(int argc, char** argv) {
             }
 
             auto* pos = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, tokens);
-            auto* rows = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, tokens * kv_heads);
             auto* pages = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I32, page_table.size());
             auto* ids = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, tokens, tokens);
             auto* qsa_step = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, 4, tokens);
             auto* mask = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, tokens, 1);
             auto* pool = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, head_dim, tokens * kv_heads);
             auto* value_pool = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, head_dim, tokens * kv_heads);
-            layer_inputs = {pos, rows, pages, ids, qsa_step, mask};
+            layer_inputs = {pos, pages, ids, qsa_step, mask};
 
             const auto normalize_rotate = [&](ggml_tensor* x, ggml_tensor* norm) {
                 auto* normalized = ggml_mul(ctx.get(), ggml_rms_norm(ctx.get(), x, norm_epsilon), norm);
@@ -162,17 +160,11 @@ int main(int argc, char** argv) {
             auto* k_rows = ggml_reshape_2d(ctx.get(), k_rot, head_dim, tokens * kv_heads);
             auto* v_rows = ggml_reshape_2d(ctx.get(), projections[2].output, head_dim, tokens * kv_heads);
 
-            // The output pools depend on the GPU writes in this same graph.
-            auto* k_written = ggml_set_rows(ctx.get(), pool, k_rows, rows);
-            auto* v_written = ggml_set_rows(ctx.get(), value_pool, v_rows, rows);
-            const size_t row_bytes = ggml_row_size(GGML_TYPE_F16, head_dim);
-            const auto paged_view = [&](ggml_tensor* src) {
-                return ggml_view_3d(ctx.get(), src, head_dim, tokens * kv_heads - page_size,
-                                    kv_heads, row_bytes, page_size * row_bytes, 0);
-            };
+            auto* rows = paged_fp16_write_rows(ctx.get(), pos, pages, page_table.size());
+            const auto kv = write_paged_fp16_kv(ctx.get(), pool, value_pool, k_rows, v_rows, rows);
             auto* q = ggml_reshape_4d(ctx.get(), q_rot, head_dim, 1, heads, tokens);
             auto* attention = paged_attention(
-                ctx.get(), {q, paged_view(k_written), paged_view(v_written), mask, ids, pages, qsa_step},
+                ctx.get(), {q, kv.key, kv.value, mask, ids, pages, qsa_step},
                 1.0f / std::sqrt(float(head_dim)));
             auto* gated = qsa_output_gate(ctx.get(), attention, packed_query);
             auto* prefill = ggml_cast(ctx.get(), ggml_cast(ctx.get(), gated, GGML_TYPE_F16), GGML_TYPE_F32);
@@ -187,9 +179,6 @@ int main(int argc, char** argv) {
                 steps[token * 4 + 3] = width;
                 for (int i = 0; i < tokens; ++i) {
                     indices[token * tokens + i] = i < width ? i : std::numeric_limits<int32_t>::max();
-                }
-                for (int head = 0; head < kv_heads; ++head) {
-                    cache_rows[token * kv_heads + head] = row_for(token, head);
                 }
             }
         }
@@ -214,11 +203,10 @@ int main(int argc, char** argv) {
                 ggml_backend_tensor_set(tensor, values.data(), 0, ggml_nbytes(tensor));
             };
             put(layer_inputs[0], positions);
-            put(layer_inputs[1], cache_rows);
-            put(layer_inputs[2], page_table);
-            put(layer_inputs[3], indices);
-            put(layer_inputs[4], steps);
-            put(layer_inputs[5], zeros);
+            put(layer_inputs[1], page_table);
+            put(layer_inputs[2], indices);
+            put(layer_inputs[3], steps);
+            put(layer_inputs[4], zeros);
             for (const auto& weight : layer_weights) put(weight.weights, weight.bytes);
         }
 
@@ -281,16 +269,17 @@ int main(int argc, char** argv) {
                 }
             };
             std::vector<float> keys(tokens * kv_heads * head_dim);
-            auto values = references[2];
+            std::vector<float> values(tokens * kv_heads * head_dim);
             std::vector<float> gated(tokens * heads * head_dim);
             const auto half_round = [](float x) { return ggml_fp16_to_fp32(ggml_fp32_to_fp16(x)); };
             for (int token = 0; token < tokens; ++token) {
                 for (int head = 0; head < kv_heads; ++head) {
-                    const size_t offset = size_t(token * kv_heads + head) * head_dim;
-                    norm_rope(references[1].data() + offset, layer_weights[1], token, keys.data() + offset);
+                    const size_t source = size_t(token * kv_heads + head) * head_dim;
+                    const size_t offset = size_t(row_for(token, head)) * head_dim;
+                    norm_rope(references[1].data() + source, layer_weights[1], token, keys.data() + offset);
                     for (int d = 0; d < head_dim; ++d) {
                         keys[offset + d] = half_round(keys[offset + d]);
-                        values[offset + d] = half_round(values[offset + d]);
+                        values[offset + d] = half_round(references[2][source + d]);
                     }
                 }
                 for (int head = 0; head < heads; ++head) {
@@ -302,7 +291,7 @@ int main(int argc, char** argv) {
                     std::array<double, tokens> scores{};
                     double peak = -std::numeric_limits<double>::infinity();
                     for (int item = 0; item <= token; ++item) {
-                        const size_t offset = size_t(item * kv_heads + kh) * head_dim;
+                        const size_t offset = size_t(row_for(item, kh)) * head_dim;
                         for (int d = 0; d < head_dim; ++d) scores[item] += double(query[d]) * keys[offset + d];
                         scores[item] /= std::sqrt(double(head_dim));
                         peak = std::max(peak, scores[item]);
@@ -315,7 +304,7 @@ int main(int argc, char** argv) {
                     for (int d = 0; d < head_dim; ++d) {
                         double sum = 0;
                         for (int item = 0; item <= token; ++item) {
-                            sum += scores[item] * values[size_t(item * kv_heads + kh) * head_dim + d];
+                            sum += scores[item] * values[size_t(row_for(item, kh)) * head_dim + d];
                         }
                         gated[out_base + d] = half_round(float(sum / total / (1.0 + std::exp(-double(packed[head_dim + d])))));
                     }

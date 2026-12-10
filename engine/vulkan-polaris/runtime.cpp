@@ -99,6 +99,65 @@ void synchronize(ggml_backend_t backend) {
         ggml_backend_synchronize(backend);
 }
 
+ggml_tensor* paged_fp16_write_rows(ggml_context* context, ggml_tensor* cells,
+                                   ggml_tensor* page_table, int64_t physical_pages) {
+    constexpr int64_t cells_per_page = 4;
+    constexpr int64_t heads = 2;
+    constexpr int64_t rows_per_page = cells_per_page * heads;
+    // The FP32 graph arithmetic below preserves every integer row index.
+    constexpr int64_t exact_integer_limit = 1 << 24;
+    GGML_ASSERT(cells->type == GGML_TYPE_I32 && ggml_is_contiguous(cells));
+    GGML_ASSERT(page_table->type == GGML_TYPE_I32 && ggml_is_contiguous(page_table));
+    GGML_ASSERT(ggml_nelements(cells) == cells->ne[0]);
+    GGML_ASSERT(ggml_nelements(page_table) == page_table->ne[0]);
+    GGML_ASSERT(page_table->ne[0] <= exact_integer_limit / cells_per_page);
+    GGML_ASSERT(physical_pages > 0 && physical_pages <= exact_integer_limit / rows_per_page);
+
+    auto* cell = ggml_cast(context, cells, GGML_TYPE_F32);
+    auto* logical_page = ggml_floor(context, ggml_scale(context, cell, 1.0f / cells_per_page));
+    auto* lookup = ggml_cast(context, logical_page, GGML_TYPE_I32);
+    auto* table = ggml_reshape_2d(context, page_table, 1, page_table->ne[0]);
+    auto* physical_page = ggml_get_rows(context, table, lookup);
+    auto* offset = ggml_sub(context, cell, ggml_scale(context, logical_page, cells_per_page));
+    auto* row = ggml_add(context,
+        ggml_reshape_1d(context, ggml_scale(context, ggml_cast(context, physical_page, GGML_TYPE_F32),
+                                           rows_per_page), cells->ne[0]),
+        offset);
+    auto* first = ggml_reshape_2d(context, row, 1, cells->ne[0]);
+    auto* second = ggml_scale_bias(context, first, 1.0f, cells_per_page);
+    auto* interleaved = ggml_concat(context, first, second, 0);
+    return ggml_cast(context, ggml_reshape_1d(context, interleaved, heads * cells->ne[0]), GGML_TYPE_I32);
+}
+
+PagedKvViews write_paged_fp16_kv(ggml_context* context,
+                                ggml_tensor* key_pool, ggml_tensor* value_pool,
+                                ggml_tensor* keys, ggml_tensor* values,
+                                ggml_tensor* physical_rows) {
+    constexpr int64_t channels = 256;
+    constexpr int64_t heads = 2;
+    constexpr int64_t cells_per_page = 4;
+    GGML_ASSERT(physical_rows->type == GGML_TYPE_I32);
+    GGML_ASSERT(ggml_is_contiguous(physical_rows));
+    GGML_ASSERT(physical_rows->ne[0] == keys->ne[1]);
+    GGML_ASSERT(ggml_nelements(physical_rows) == physical_rows->ne[0]);
+    GGML_ASSERT(key_pool->ne[1] == value_pool->ne[1]);
+
+    const auto write = [&](ggml_tensor* pool, ggml_tensor* source) {
+        GGML_ASSERT(pool->type == GGML_TYPE_F16 && ggml_is_contiguous(pool));
+        GGML_ASSERT(pool->ne[0] == channels && pool->ne[2] == 1 && pool->ne[3] == 1);
+        GGML_ASSERT(pool->ne[1] > 0 && pool->ne[1] % (heads * cells_per_page) == 0);
+        GGML_ASSERT(source->ne[0] == channels && source->ne[2] == 1 && source->ne[3] == 1);
+        GGML_ASSERT(source->ne[1] == physical_rows->ne[0]);
+        GGML_ASSERT(source->type == GGML_TYPE_F32 || source->type == GGML_TYPE_F16);
+        auto* written = ggml_set_rows(context, pool, source, physical_rows);
+        const size_t row_bytes = ggml_row_size(pool->type, channels);
+        return ggml_view_3d(context, written, channels, pool->ne[1] - cells_per_page,
+                            heads, row_bytes, cells_per_page * row_bytes, 0);
+    };
+
+    return {write(key_pool, keys), write(value_pool, values)};
+}
+
 ggml_tensor* paged_attention(ggml_context* context,
                              const PagedAttentionInputs& inputs,
                              float scale) {
