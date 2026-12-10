@@ -95,7 +95,13 @@ add_executable(strata-vulkan-q4-smoke q4_smoke.cpp)
 target_include_directories(strata-vulkan-q4-smoke PRIVATE "${STRATA_ENGINE_ROOT}/include")
 target_link_libraries(strata-vulkan-q4-smoke PRIVATE strata_vulkan_runtime strata_quant)
 
+add_executable(strata-vulkan-probe polaris_probe.cpp)
+target_link_libraries(strata-vulkan-probe PRIVATE strata_vulkan_runtime)
+
 enable_testing()
+add_test(NAME strata_vulkan_polaris_probe COMMAND strata-vulkan-probe)
+set_tests_properties(strata_vulkan_polaris_probe PROPERTIES TIMEOUT 120)
+
 add_test(NAME strata_vulkan_polaris_q4_0_smoke COMMAND strata-vulkan-q4-smoke)
 set_tests_properties(strata_vulkan_polaris_q4_0_smoke PROPERTIES TIMEOUT 120)
 

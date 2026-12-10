@@ -1526,3 +1526,11 @@ and K8V4. The donor patch is unchanged.
 
 RX 570, RADV POLARIS10: full regression 36/36 PASS in 37.73 s.
 Native engine graph integration and full-model inference remain pending.
+
+## Automatic Polaris runtime probe — 2026-12-10
+
+The strata-vulkan-probe executable selects a Polaris device through Vulkan,
+reports VRAM and PCI identity, and verifies asynchronous event completion.
+
+RX 570, RADV POLARIS10: POLARIS_PROBE=PASS without a device override.
+Detected Vulkan0, PCI 0000:03:00.0, and 8589934592 bytes of VRAM.
