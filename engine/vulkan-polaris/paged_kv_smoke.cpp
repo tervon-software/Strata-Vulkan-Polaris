@@ -16,6 +16,20 @@
 
 using namespace strata::vulkan;
 
+static void fwht256(float* values) {
+    for (int step = 1; step < 256; step *= 2) {
+        for (int base = 0; base < 256; base += 2 * step) {
+            for (int i = 0; i < step; ++i) {
+                const float left = values[base + i];
+                const float right = values[base + i + step];
+                values[base + i] = left + right;
+                values[base + i + step] = left - right;
+            }
+        }
+    }
+    for (int i = 0; i < 256; ++i) values[i] *= 1.0f / 16.0f;
+}
+
 static void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -23,7 +37,9 @@ static void require(bool ok, const char* message) {
 int main(int argc, char** argv) {
     try {
         const bool int8 = argc == 2 && std::string_view(argv[1]) == "--int8";
-        require(argc == 1 || int8, "Usage: paged_kv_smoke [--int8]");
+        const bool hybrid = argc == 2 && std::string_view(argv[1]) == "--k8v4";
+        const bool quantized_k = int8 || hybrid;
+        require(argc == 1 || quantized_k, "Usage: paged_kv_smoke [--int8|--k8v4]");
         constexpr int D = 256;
         constexpr int H = 24;
         constexpr int HK = 2;
@@ -49,18 +65,20 @@ int main(int argc, char** argv) {
         require(bool(context), "Context allocation failed");
         auto* ctx = context.get();
 
-        const ggml_type kv_type = int8 ? GGML_TYPE_I8 : GGML_TYPE_F16;
+        const ggml_type k_type = quantized_k ? GGML_TYPE_I8 : GGML_TYPE_F16;
+        const ggml_type v_type = hybrid ? GGML_TYPE_Q4_0 : k_type;
         auto* k0 = ggml_new_tensor_2d(
-            ctx, kv_type, D, ROWS);
+            ctx, k_type, D, ROWS);
         auto* v0 = ggml_new_tensor_2d(
-            ctx, kv_type, D, ROWS);
+            ctx, v_type, D, ROWS);
 
-        const size_t rb = D * ggml_type_size(kv_type);
+        const size_t kb = ggml_row_size(k_type, D);
+        const size_t vb = ggml_row_size(v_type, D);
 
         auto* k = ggml_view_3d(
-            ctx, k0, D, ROWS-P, HK, rb, P*rb, 0);
+            ctx, k0, D, ROWS-P, HK, kb, P*kb, 0);
         auto* v = ggml_view_3d(
-            ctx, v0, D, ROWS-P, HK, rb, P*rb, 0);
+            ctx, v0, D, ROWS-P, HK, vb, P*vb, 0);
 
         auto* q = ggml_new_tensor_4d(
             ctx, GGML_TYPE_F32, D, 1, H, 1);
@@ -75,7 +93,7 @@ int main(int argc, char** argv) {
         auto* qsa_step = ggml_new_tensor_1d(
             ctx, GGML_TYPE_I32, 4);
 
-        auto* k_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
+        auto* k_scale = quantized_k ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
         auto* v_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
 
         auto* out = ggml_flash_attn_ext_rows(
@@ -152,22 +170,43 @@ int main(int argc, char** argv) {
         auto upload = [](ggml_tensor* tensor, const auto& data) {
             ggml_backend_tensor_set(tensor, data.data(), 0, ggml_nbytes(tensor));
         };
-        if (int8) {
+        if (quantized_k) {
             quantize(keys, key_codes, key_scales);
-            quantize(vals, value_codes, value_scales);
             upload(k0, key_codes);
-            upload(v0, value_codes);
             upload(k_scale, key_scales);
-            upload(v_scale, value_scales);
         } else {
             upload(k0, keys);
+        }
+        std::vector<uint8_t> v_q4;
+        std::vector<float> v_restored;
+        if (hybrid) {
+            const auto* traits = ggml_get_type_traits(GGML_TYPE_Q4_0);
+            v_q4.resize(size_t(ROWS) * vb);
+            v_restored.resize(size_t(ROWS) * D);
+            for (int row = 0; row < ROWS; ++row) {
+                float* values = v_restored.data() + size_t(row) * D;
+                auto* blocks = v_q4.data() + size_t(row) * vb;
+                for (int d = 0; d < D; ++d) values[d] = ggml_fp16_to_fp32(vals[size_t(row) * D + d]);
+                fwht256(values);
+                traits->from_float_ref(values, blocks, D);
+                traits->to_float(blocks, values, D);
+                // The inverse is linear, so apply it to each V row for the CPU oracle.
+                fwht256(values);
+            }
+            upload(v0, v_q4);
+        } else if (int8) {
+            quantize(vals, value_codes, value_scales);
+            upload(v0, value_codes);
+            upload(v_scale, value_scales);
+        } else {
             upload(v0, vals);
         }
         auto load_key = [&](size_t i) {
-            return int8 ? float(key_codes[i]) * ggml_fp16_to_fp32(key_scales[i / 64]) :
+            return quantized_k ? float(key_codes[i]) * ggml_fp16_to_fp32(key_scales[i / 64]) :
                           ggml_fp16_to_fp32(keys[i]);
         };
         auto load_value = [&](size_t i) {
+            if (hybrid) return v_restored[i];
             return int8 ? float(value_codes[i]) * ggml_fp16_to_fp32(value_scales[i / 64]) :
                           ggml_fp16_to_fp32(vals[i]);
         };
@@ -480,13 +519,18 @@ int main(int argc, char** argv) {
             ggml_backend_tensor_get(tensor, readback.data(), 0, ggml_nbytes(tensor));
             require(readback == data, "KV storage modified");
         };
-        if (int8) {
+        if (quantized_k) {
             check_readback(k0, key_codes);
-            check_readback(v0, value_codes);
             check_readback(k_scale, key_scales);
-            check_readback(v_scale, value_scales);
         } else {
             check_readback(k0, keys);
+        }
+        if (hybrid) {
+            check_readback(v0, v_q4);
+        } else if (int8) {
+            check_readback(v0, value_codes);
+            check_readback(v_scale, value_scales);
+        } else {
             check_readback(v0, vals);
         }
 
@@ -494,11 +538,11 @@ int main(int argc, char** argv) {
         require(checked == 638976, "Unexpected value count");
 
         std::cout
-            << "PAGED_KV_FORMAT=" << (int8 ? "INT8_BLOCK_64" : "FP16") << '\n'
+            << "PAGED_KV_FORMAT=" << (hybrid ? "K8V4" : int8 ? "INT8_BLOCK_64" : "FP16") << '\n'
             << "PAGED_KV_CASES=" << cases << '\n'
             << "VERIFIED_VALUES=" << checked << '\n'
             << "MAX_ABS_ERROR=" << max_error << '\n'
-            << "EXPLICIT_KV_UPLOADS=" << (int8 ? 4 : 2) << '\n'
+            << "EXPLICIT_KV_UPLOADS=" << (hybrid ? 3 : int8 ? 4 : 2) << '\n'
             << "KV_POOL_READBACK=BYTE_EXACT\n"
             << "DYNAMIC_PAGE_TABLE=PASS\n"
             << "GPU_LOGICAL_IDS=PASS\n"

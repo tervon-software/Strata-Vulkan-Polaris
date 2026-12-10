@@ -1439,3 +1439,32 @@ DIRECT_PAGED_KV_INT8_BLOCK64=PASS
 
 Validation covers the single-query decode geometry on RX 570.
 RX 470 and full-model integration remain pending.
+
+## Stage 9.4.5 — Direct Paged K8V4 Attention — 2026-12-10
+
+Branch: work/vulkan-polaris.
+Parent Strata commit: 4998e77c5c7e019ffb29ae5df4640ec04a12ba08.
+Pinned Vulkan donor: 5e070c0360bf0e32d2d2c4c8ff4f360f6dd2a566.
+
+- SIMT Attention reads unrotated signed INT8 K with separate FP16 scales
+  per 64 channels and rotated Q4_0 V directly from physical pages.
+- A Vulkan FWHT256 dispatch applies the normalized inverse transform
+  to the output after Attention and any Split-K reduction.
+- A separate K8V4 CTest entry checks numerical parity, invalid inputs,
+  recovery, and byte-exact readback of K codes, K scales, and V blocks.
+
+Validation on AMD Radeon RX 570, RADV POLARIS10, Wave64:
+
+- Optimized Vulkan build: PASS.
+- Full Strata regression: 33/33 PASS in 35.82 s.
+- K8V4 numerical cases: 104/104, 638976 verified values.
+- K8V4 negative cases: 14/14, 86016 verified values.
+- Maximum absolute error: 3.03181e-07.
+- Three explicit KV uploads and byte-exact storage readback: PASS.
+- Dynamic Page Table, GPU logical IDs, GPU QsaStep, and zero external mask: PASS.
+- FLASH_ATTN_EXT profiling: 118 operation records. Timings cover the
+  operation, including the output transform, without isolating dispatches.
+
+DIRECT_PAGED_K8V4=PASS
+
+Validation covers single-query decode on Polaris using the RX 570.

@@ -56,8 +56,20 @@ index d3d2d0dba327bdd90278a64e005b8c22a13fae9a..1c8b55cf148f29f9adf32e7a9eae70ea
  struct vk_op_soft_max_push_constants {
      uint32_t KX;
      uint32_t KY;
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 4887152cfab47bb81773709b41e9fbd62a33edc2..911429e0d94271c44c76a003deaf47f32b61fc6e 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1080,6 +1080,7 @@ struct vk_device_struct {
+     bool fa_sparse_compact_use_subgroups;
+ 
+     vk_pipeline pipeline_flash_attn_split_k_reduce;
++    vk_pipeline pipeline_strata_fwht256;
+     std::map<vk_xe_fa_pipeline_state, std::pair<vk_pipeline, vk_pipeline>> pipeline_xe_fa_decode_dual_phases;
+     std::map<vk_xe_fa_pipeline_state, vk_pipeline> pipeline_xe_fa_prefill;
+     vk_pipeline pipeline_count_experts;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aae973a93a 100644
+index c5cf921c14b78ae71c2846d16719de1cbfa26551..da966451b1db8feed7c46d0169807b2b3b700c22 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -1,3 +1,4 @@
@@ -65,16 +77,21 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
  #include "ggml-vulkan-common.h"
  
  #define GGML_COMMON_DECL_CPP
-@@ -1512,6 +1513,8 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk,
+@@ -1512,6 +1513,13 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk,
  
  // cm2 only: selects the flash_attn_cm2 SPIR-V built with FA_BIAS_STAGE
  static constexpr uint32_t FA_FLAG_BIAS_STAGE = 256;
 +static constexpr uint32_t FA_FLAG_STRATA_PAGED = 1024;
 +static constexpr uint32_t FA_FLAG_STRATA_INT8 = 2048;
++static constexpr uint32_t FA_FLAG_STRATA_K8V4 = 4096;
++
++struct vk_strata_fwht256_push_constants {
++    uint32_t rows;
++};
  
  vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_tuning_params& params, uint32_t hsk, uint32_t hsv, bool aligned, bool f32acc,
                                                    bool use_mask, bool use_mask_opt, bool use_logit_softcap, bool use_sparse, bool use_kv_rows, ggml_type k_type, ggml_type v_type,
-@@ -2519,7 +2522,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -2519,7 +2527,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
          const void * spv_data = nullptr;
          size_t spv_size = 0;
          const char *name = nullptr;
@@ -82,12 +99,12 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
 +        if (fa.first.flags & FA_FLAG_STRATA_INT8) {
 +            spv_data = flash_attn_f32_f16_fp32_data;
 +            spv_size = flash_attn_f32_f16_fp32_len;
-+            name = "flash_attn_strata_int8";
++            name = (fa.first.flags & FA_FLAG_STRATA_K8V4) ? "flash_attn_strata_k8v4" : "flash_attn_strata_int8";
 +        } else if (bf16_kv) {
              spv_data = flash_attn_f32_f16_fp32_data;
              spv_size = flash_attn_f32_f16_fp32_len;
              name = aligned ? "flash_attn_f32_bf16_aligned" : "flash_attn_f32_bf16";
-@@ -2549,7 +2556,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -2549,7 +2561,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
              }
              name = aligned ? "flash_attn_f32_f16_aligned" : "flash_attn_f32_f16";
          }
@@ -96,7 +113,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                  sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
                                  get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
                                  !fa_ds, !fa_ds ? fa_sgs : 0);
-@@ -2596,7 +2603,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -2596,7 +2608,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                  else        { spv_data = flash_attn_f32_f16_f16acc_cm1_data; spv_size = flash_attn_f32_f16_f16acc_cm1_len; }
                  name = aligned ? "flash_attn_f32_f16_aligned_cm1" : "flash_attn_f32_f16_cm1";
              }
@@ -105,7 +122,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                      sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
                                      get_fa_spec_constants(fa.first), aligned ? Bc : 1, true,
                                      !fa_ds, !fa_ds ? fa_sgs : 0);
-@@ -2642,7 +2649,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+@@ -2642,7 +2654,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                  spv_size = kv_rows ? flash_attn_f32_f16_f16acc_cm2_rows_len  : flash_attn_f32_f16_f16acc_cm2_len;
                  name = aligned ? "flash_attn_f32_f16_aligned_f16acc_cm2" : "flash_attn_f32_f16_f16acc_cm2";
              }
@@ -114,7 +131,17 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                      sizeof(vk_flash_attn_push_constants), {Br, 1, 1},
                                      get_fa_spec_constants(fa.first), aligned ? Bc : 1, true, false, 0);
          }
-@@ -9507,7 +9514,14 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -3843,6 +3855,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+ 
+     ggml_vk_create_pipeline(device, device->pipeline_matmul_split_k_reduce, "split_k_reduce", split_k_reduce_len, split_k_reduce_data, "main", 2, 2 * sizeof(uint32_t), {256 * 4, 1, 1}, {}, 1);
+     ggml_vk_create_pipeline(device, device->pipeline_matmul_stream_k_fixup, "stream_k_fixup", stream_k_fixup_len, stream_k_fixup_data, "main", 2, sizeof(vk_mat_mat_stream_k_fixup_push_constants), {1, 32, 1}, {}, 1);
++    ggml_vk_create_pipeline(device, device->pipeline_strata_fwht256, "strata_fwht256",
++                            strata_fwht256_len, strata_fwht256_data, "main", 1,
++                            sizeof(vk_strata_fwht256_push_constants), {1, 1, 1}, {}, 1, true);
+     ggml_vk_create_pipeline(device, device->pipeline_flash_attn_split_k_reduce, "fa_split_k_reduce", fa_split_k_reduce_len, fa_split_k_reduce_data, "main", 3, sizeof(vk_op_flash_attn_split_k_reduce_push_constants), {1, device->subgroup_size, 1}, {device->subgroup_size, 8}, 1, true);
+ 
+ #if defined(VK_KHR_cooperative_matrix) && defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
+@@ -9507,7 +9522,15 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const uint32_t nem2 = mask ? mask->ne[2] : 0;
      const uint32_t nem3 = mask ? mask->ne[3] : 0;
  
@@ -122,6 +149,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
 +    const bool strata_paged =
 +        strata_paged_kv::enabled(dst);
 +    const bool strata_int8 = ggml_flash_attn_ext_is_strata_int8(dst);
++    const bool strata_k8v4 = strata_int8 && v->type == GGML_TYPE_Q4_0;
 +
 +    GGML_ASSERT(strata_paged_kv::valid(dst));
 +
@@ -130,7 +158,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
      const ggml_tensor * bias      = bias_indexed ? dst->src[6] : nullptr;
      const ggml_tensor * bias_idxs = bias_indexed ? dst->src[7] : nullptr;
      const uint32_t bias_bins = bias_indexed ? (uint32_t)bias->ne[0] : 0;
-@@ -9546,7 +9560,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9546,7 +9569,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      uint32_t workgroups_y = (uint32_t)neq2;
      uint32_t workgroups_z = (uint32_t)neq3;
  
@@ -140,7 +168,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
  
      // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
      auto is_dense_kv_cache = [](const ggml_tensor * t) {
-@@ -9603,7 +9618,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9603,7 +9627,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
      // Query reuse must cover the conversion and synchronization cost.
      const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
@@ -149,14 +177,14 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                  is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
                                  k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
                                  k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
-@@ -9619,11 +9634,19 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9619,11 +9643,19 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const bool compact_kv = kv_rows && use_dequant_kv;
      // RDNA4 direct flip is slower on the head-major scratch
      const bool compact_cell_major = compact_kv && kv_raw_strided && ctx->device->architecture == vk_device_architecture::AMD_RDNA4;
 -    const ggml_type k_type_eff = (use_dequant_kv && !kv_raw_strided) ? GGML_TYPE_F16 : k->type;
 -    const ggml_type v_type_eff = (use_dequant_kv && !kv_raw_strided) ? GGML_TYPE_F16 : v->type;
 +    const ggml_type k_type_eff = (strata_int8 || (use_dequant_kv && !kv_raw_strided)) ? GGML_TYPE_F16 : k->type;
-+    const ggml_type v_type_eff = (strata_int8 || (use_dequant_kv && !kv_raw_strided)) ? GGML_TYPE_F16 : v->type;
++    const ggml_type v_type_eff = ((strata_int8 && !strata_k8v4) || (use_dequant_kv && !kv_raw_strided)) ? GGML_TYPE_F16 : v->type;
  
      // N=32 avoids the cm1 prefill block_rows doubling
 -    vk_fa_tuning_params tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, 32, KV, nek2, k_type_eff, v_type_eff, f32acc, qk_ratio, use_kv_rows);
@@ -172,7 +200,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
      const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
      const bool is_intel = ctx->device->vendor_id == VK_VENDOR_ID_INTEL;
  
-@@ -9638,7 +9661,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9638,7 +9670,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
      if (N <= 8 && gqa_group > 1 &&
          qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
@@ -181,7 +209,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
          // Retuning can shrink the tile to fit in shared memory.
          if (gqa_group <= tuning_params.block_rows) {
              gqa_ratio = gqa_group;
-@@ -9648,7 +9671,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9648,7 +9680,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      }
  
      if (gqa_ratio == 1) {
@@ -190,7 +218,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
      }
  
      float scale         = 1.0f;
-@@ -9696,7 +9719,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9696,7 +9728,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
          bool fold_pays = true;
          if (tuning_params.path == FA_SCALAR) {
              // the scalar tile size depends on the row count, so size it for all folded rows
@@ -199,7 +227,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
              // scalar: fold if the unfolded dispatch gets no split_k (more tokens than rows), or if the fold adds no padded rows and each KV split keeps at least 16 blocks
              const uint32_t fold_tok = std::max(1u, fold_params.block_rows / gqa_ratio);
              const uint32_t fold_wgs = CEIL_DIV(neq1, fold_tok) * workgroups_y * workgroups_z;
-@@ -9768,7 +9791,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9768,7 +9800,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
              (((uintptr_t)k->data | (uintptr_t)v->data | nbk2_eff | nbk3_eff | nbv2_eff | nbv3_eff) % 16) == 0;
          const bool flip_strides_aligned = (q_stride_eff | k_stride | v_stride) % 8 == 0 && (nbq2 | nbq3) % 16 == 0;
          if (!flip_strides_aligned || use_sparse || (use_kv_rows && tuning_params.flip_direct) || gqa_ratio != 1 || !kv_16b) {
@@ -208,7 +236,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
              alignment = tuning_params.block_cols;
              aligned = fa_aligned(tuning_params);
          }
-@@ -9780,11 +9803,20 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9780,11 +9812,21 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      }
  
      // Only use mask opt when the mask is fairly large. This hasn't been tuned extensively.
@@ -225,12 +253,13 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
 +        if (strata_int8) {
 +            GGML_ASSERT(tuning_params.path == FA_SCALAR);
 +            fa_pipeline_state.flags |= FA_FLAG_STRATA_INT8;
++            if (strata_k8v4) fa_pipeline_state.flags |= FA_FLAG_STRATA_K8V4;
 +        }
 +    }
      // GQA rows share one index row, the per-element bias is cheaper there
      if (bias_bins && gqa_ratio == 1 && !use_kv_rows && tuning_params.path == FA_COOPMAT2 &&
          ggml_vk_flash_attn_cm2_bias_stage_shmem_support(ctx->device, tuning_params, f32acc)) {
-@@ -9793,7 +9825,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9793,7 +9835,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
      vk_pipeline pipeline = nullptr;
  
@@ -239,7 +268,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
      bool xe_fa_use_2phases = false;
      std::pair<vk_pipeline, vk_pipeline> xe_fa_pipeline_dual_phases = { nullptr , nullptr };
      vk_pipeline xe_fa_pipeline = nullptr;
-@@ -10004,10 +10036,22 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10004,10 +10046,22 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      vk_subbuffer dst_buf = ggml_vk_tensor_subbuffer(ctx, dst);
      vk_subbuffer mask_buf = mask ? ggml_vk_tensor_subbuffer(ctx, mask) : q_buf;
      vk_subbuffer sinks_buf = sinks ? ggml_vk_tensor_subbuffer(ctx, sinks) : q_buf;
@@ -265,7 +294,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
      if (use_sparse) {
          indices_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0);
      }
-@@ -10207,7 +10251,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10207,7 +10261,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
          vk_subbuffer split_k_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_split_k, 0);
          ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
@@ -274,7 +303,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                      pc, { dispatch_x, workgroups_y, workgroups_z });
  
          ggml_vk_sync_buffers(ctx, subctx);
-@@ -10222,7 +10266,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10222,10 +10276,20 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
              workgroups_x *= pipeline->wg_denoms[0];
          }
          ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
@@ -283,7 +312,20 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                                      pc, { workgroups_x, workgroups_y, workgroups_z });
      }
  
-@@ -13049,7 +13093,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
++    if (strata_k8v4) {
++        // Both the split reducer and the direct path write the rotated V result.
++        ggml_vk_sync_buffers(ctx, subctx);
++        const uint32_t rows = uint32_t(ne1 * ne2 * ne3);
++        auto& fwht = ctx->device->pipeline_strata_fwht256;
++        ggml_pipeline_request_descriptor_sets(ctx, fwht, 1);
++        const vk_strata_fwht256_push_constants fwht_pc{rows};
++        ggml_vk_dispatch_pipeline(ctx, subctx, fwht, {dst_buf}, fwht_pc, {rows, 1, 1});
++    }
++
+     if (use_dequant_kv) {
+         ctx->prealloc_x_need_sync = true;
+     }
+@@ -13049,7 +13113,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          tensors[0] = rms->src[0];
          tensors[1] = other_src;
@@ -293,7 +335,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
          tensors[3] = rope->src[1]; // pos
          tensors[4] = rope->src[2]; // ff
          tensors[5] = cgraph->nodes[node_idx + ctx->num_additional_fused_ops]; // dst
-@@ -13058,6 +13103,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+@@ -13058,6 +13123,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          vk_op_rms_norm_mul_rope_push_constants pc;
          pc.bin = bin;
@@ -327,7 +369,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
          pc.rope = ggml_vk_make_rope_constants(rope, rope->src[0], tensors[4] != nullptr, false, set_rows_stride);
  
          const auto & pipelines = tensors[5]->type == GGML_TYPE_F16 ? ctx->device->pipeline_rms_norm_mul_rope_f32_f16 : ctx->device->pipeline_rms_norm_mul_rope_f32_f32;
-@@ -14740,6 +14812,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+@@ -14740,6 +14832,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
  
          break;
      case GGML_OP_ROPE:
@@ -337,7 +379,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
          ggml_vk_rope(ctx, compute_ctx, cgraph, node_idx, false);
  
          break;
-@@ -16390,8 +16465,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
+@@ -16390,8 +16485,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
          return false;
      }
  
@@ -351,7 +393,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
          return false;
      }
  
-@@ -17807,6 +17885,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17807,6 +17905,10 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
              }
          case GGML_OP_FLASH_ATTN_EXT:
              {
@@ -362,7 +404,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                  if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
                      return false;
                  }
-@@ -17876,7 +17958,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17876,7 +17978,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                          return false;
                      }
                  };
@@ -377,10 +419,10 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..b82448c3d80295653a061ffbd07db8aa
                  if ((op->src[1]->type == GGML_TYPE_BF16) != (op->src[2]->type == GGML_TYPE_BF16)) {
 diff --git a/ggml/src/ggml-vulkan/strata_paged_kv.hpp b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f381484fc
+index 0000000000000000000000000000000000000000..394c7ec5549772af14f9d1c8feae3d000fdf266f
 --- /dev/null
 +++ b/ggml/src/ggml-vulkan/strata_paged_kv.hpp
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
 +#pragma once
 +
 +#include "../ggml-impl.h"
@@ -415,10 +457,12 @@ index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f
 +        return false;
 +    }
 +
-+    const ggml_type kv_type = int8 ? GGML_TYPE_I8 : GGML_TYPE_F16;
++    const bool hybrid = int8 && v->type == GGML_TYPE_Q4_0;
++    const ggml_type k_type = int8 ? GGML_TYPE_I8 : GGML_TYPE_F16;
++    const ggml_type v_type = hybrid ? GGML_TYPE_Q4_0 : k_type;
 +    if (q->type != GGML_TYPE_F32 ||
-+        k->type != kv_type ||
-+        v->type != kv_type ||
++        k->type != k_type ||
++        v->type != v_type ||
 +        ids->type != GGML_TYPE_I32 ||
 +        pages->type != GGML_TYPE_I32 ||
 +        step->type != GGML_TYPE_I32) {
@@ -447,10 +491,9 @@ index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f
 +        return false;
 +    }
 +
-+    const size_t element_bytes = ggml_type_size(kv_type);
-+    const size_t rb = 256 * element_bytes;
-+
 +    for (const auto* t : {k, v}) {
++        const size_t element_bytes = ggml_type_size(t->type);
++        const size_t rb = ggml_row_size(t->type, 256);
 +        if (t->ne[0] != 256 ||
 +            t->ne[1] < 4 ||
 +            t->ne[1] > INT32_MAX - 4 ||
@@ -468,14 +511,14 @@ index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f
 +
 +    if (int8) {
 +        const int64_t rows = k->ne[1] + 4;
-+        if (uint64_t(rows) > UINT32_MAX / rb) return false;
-+        for (const auto* scale : {op->src[6], op->src[7]}) {
-+            if (!scale || scale->type != GGML_TYPE_F16 ||
-+                !ggml_is_contiguous(scale) || scale->ne[0] != 4 ||
-+                scale->ne[1] != rows || scale->ne[2] != 1 || scale->ne[3] != 1) {
-+                return false;
-+            }
-+        }
++        if (uint64_t(rows) > UINT32_MAX / 256u) return false;
++        const auto valid_scale = [rows](const ggml_tensor* scale) {
++            return scale && scale->type == GGML_TYPE_F16 &&
++                   ggml_is_contiguous(scale) && scale->ne[0] == 4 &&
++                   scale->ne[1] == rows && scale->ne[2] == 1 && scale->ne[3] == 1;
++        };
++        return valid_scale(op->src[6]) &&
++               (hybrid ? op->src[7] == nullptr : valid_scale(op->src[7]));
 +    }
 +    return true;
 +}
@@ -502,7 +545,7 @@ index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f
 +    GGML_ASSERT(!enabled(op));
 +
 +    GGML_ASSERT(!op->src[6] && !op->src[7]);
-+    GGML_ASSERT((k_scale == nullptr) == (v_scale == nullptr));
++    GGML_ASSERT(!v_scale || k_scale);
 +    if (k_scale) {
 +        op->op_params[GGML_FA_STRATA_INT8_PARAM] = GGML_FA_STRATA_INT8;
 +        op->src[6] = k_scale;
@@ -517,15 +560,16 @@ index 0000000000000000000000000000000000000000..e0b2ab19ee80cb1463733d75c07b039f
 +
 +}
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
-index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc7ffdd205 100644
+index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..f0ac98a65b920d45b19d6aba08b20e20497a68bb 100644
 --- a/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
 +++ b/ggml/src/ggml-vulkan/vulkan-shaders/flash_attn.comp
-@@ -26,6 +26,33 @@
+@@ -26,6 +26,34 @@
  #include "flash_attn_base.glsl"
  #include "flash_attn_dequant.glsl"
  
 +// The host selects this specialization only for the FP32 SIMT path.
 +const bool USE_STRATA_INT8 = (Flags & (1024u | 2048u)) == (1024u | 2048u);
++const bool USE_STRATA_INT8_V = (Flags & (1024u | 2048u | 4096u)) == (1024u | 2048u);
 +layout (binding = 1) readonly buffer StrataKCodes { uint strata_k_codes[]; };
 +layout (binding = 2) readonly buffer StrataVCodes { uint strata_v_codes[]; };
 +layout (binding = 8) readonly buffer StrataKScales { uint strata_k_scales[]; };
@@ -554,7 +598,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
  const uint32_t HSK_per_thread = HSK / D_split;
  const uint32_t HSV_per_thread = HSV / D_split;
  
-@@ -195,6 +222,9 @@ void main() {
+@@ -195,6 +223,9 @@ void main() {
  
      [[dont_unroll]]
      for (uint32_t j = start_j; j < end_j; ++j) {
@@ -564,7 +608,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
          if (MASK_ENABLE) {
              if (USE_MASK_OPT && mask_opt_idx != j / 16) {
                  mask_opt_idx = j / 16;
-@@ -206,7 +236,7 @@ void main() {
+@@ -206,7 +237,7 @@ void main() {
                  continue;
              }
              // Skip all-zero blocks unless a bias has to be staged
@@ -573,7 +617,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
                  const bool mask_zero = USE_BIAS && mask_opt_bits == MASK_OPT_ALL_ZERO;
                  bool nem1_bounds_check = !(p.gqa_ratio > 1) && (p.nem1 % Br) != 0;
  
-@@ -252,9 +282,9 @@ void main() {
+@@ -252,9 +283,9 @@ void main() {
                              masksh[c * masksh_stride + r] = m;
                          } else {
  #if defined(FLOAT16)
@@ -585,7 +629,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
  #endif
                          }
                      }
-@@ -275,7 +305,9 @@ void main() {
+@@ -275,7 +306,9 @@ void main() {
              }
          }
  
@@ -596,7 +640,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
  
          ACC_TYPE Sf[rows_per_thread][cols_per_thread];
          [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
-@@ -294,7 +326,9 @@ void main() {
+@@ -294,7 +327,9 @@ void main() {
                      FLOAT_TYPEV4 K_Tf = FLOAT_TYPEV4(0);
                      uint32_t kcol;
                      if (fa_kv_index(j * Bc + c, kcol)) {
@@ -607,7 +651,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
                              uint coord = kcol * k_stride * BLOCK_SIZE_K + 4 * d;
                              uint ib = coord / BLOCK_SIZE_K;
                              uint iqs = (coord % BLOCK_SIZE_K);
-@@ -350,6 +384,8 @@ void main() {
+@@ -350,6 +385,8 @@ void main() {
                      FLOAT_TYPEV4 K_Tf;
                      if (SHMEM_STAGING != 0) {
                          K_Tf = kvsh[(c * cols_per_iter + col_tid) * kvsh_stride + (d * D_split + d_tid)];
@@ -616,7 +660,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
                      } else if (USE_DECODE_K) {
                          uint coord = kcol * k_stride * BLOCK_SIZE_K + 4 * (d * D_split + d_tid);
                          uint ib = coord / BLOCK_SIZE_K;
-@@ -376,6 +412,8 @@ void main() {
+@@ -376,6 +413,8 @@ void main() {
                      FLOAT_TYPEV4 K_Tf;
                      if (SHMEM_STAGING != 0) {
                          K_Tf = kvsh[(c * cols_per_iter + col_tid) * kvsh_stride + (d * D_split + d_tid)];
@@ -625,7 +669,7 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
                      } else if (USE_DECODE_K) {
                          uint coord = kcol * k_stride * BLOCK_SIZE_K + 4 * (d * D_split + d_tid);
                          uint ib = coord / BLOCK_SIZE_K;
-@@ -493,7 +531,7 @@ void main() {
+@@ -493,7 +532,7 @@ void main() {
              }
          }
  
@@ -634,22 +678,22 @@ index 3422a9606b7efb98cccc4f40c7df79c176bfc8ab..a22792191650d35b565d25f633a259bc
              [[unroll]] for (uint32_t c = 0; c < cols_per_thread; ++c) {
                  [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
                      FLOAT_TYPE mvf = masksh[(c * cols_per_iter + col_tid) * masksh_stride + tile_row(r)];
-@@ -538,7 +576,9 @@ void main() {
+@@ -538,7 +577,9 @@ void main() {
                      FLOAT_TYPEV4 V_Tf = FLOAT_TYPEV4(0);
                      uint32_t vcol;
                      if (fa_kv_index(j * Bc + c, vcol)) {
 -                        if (USE_DECODE_V) {
-+                        if (USE_STRATA_INT8) {
++                        if (USE_STRATA_INT8_V) {
 +                            V_Tf = FLOAT_TYPEV4(strata_int8_load_v(iv2 * 4u + vcol, d));
 +                        } else if (USE_DECODE_V) {
                              uint coord = vcol * v_stride * BLOCK_SIZE_V + 4 * d;
                              uint ib = coord / BLOCK_SIZE_V;
                              uint iqs = (coord % BLOCK_SIZE_V);
-@@ -571,6 +611,8 @@ void main() {
+@@ -571,6 +612,8 @@ void main() {
                  FLOAT_TYPEV4 Vf;
                  if (SHMEM_STAGING != 0) {
                      Vf = kvsh[(c * cols_per_iter + col_tid) * kvsh_stride + (d * D_split + d_tid)];
-+                } else if (USE_STRATA_INT8) {
++                } else if (USE_STRATA_INT8_V) {
 +                    Vf = FLOAT_TYPEV4(strata_int8_load_v(iv2 * 4u + vcol, d * D_split + d_tid));
                  } else if (USE_DECODE_V) {
                      uint coord = vcol * v_stride * BLOCK_SIZE_V + 4 * (d * D_split + d_tid);
@@ -881,6 +925,51 @@ index feb55b2039a63c25b3cdef7686c85d686fd47794..1bec33eab77dc6fda103353226d9cbd5
  
      // idst/ix point at channel i0/2; the first channel of the rotated pair is p.n_offs + iw/2 = i0/2 + p.n_offs/2
      const float x0 = float(rope_data_a[ix + p.n_offs/2 + 0]);
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/strata_fwht256.comp b/ggml/src/ggml-vulkan/vulkan-shaders/strata_fwht256.comp
+new file mode 100644
+index 0000000000000000000000000000000000000000..07aca46af6615db7ceab7b355dd14be2f96a99b6
+--- /dev/null
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/strata_fwht256.comp
+@@ -0,0 +1,39 @@
++#version 450
++
++layout(local_size_x = 128) in;
++
++layout(binding = 0) buffer Output {
++    float data[];
++};
++
++layout(push_constant) uniform Params {
++    uint rows;
++} p;
++
++shared float values[256];
++
++void main() {
++    const uint row = gl_WorkGroupID.x;
++    if (row >= p.rows) {
++        return;
++    }
++
++    const uint lane = gl_LocalInvocationID.x;
++    const uint base = row * 256u;
++    values[lane] = data[base + lane];
++    values[lane + 128u] = data[base + lane + 128u];
++    barrier();
++
++    for (uint half_width = 1u; half_width < 256u; half_width *= 2u) {
++        const uint left = (lane / half_width) * (2u * half_width) + lane % half_width;
++        const uint right = left + half_width;
++        const float u = values[left];
++        const float v = values[right];
++        values[left] = u + v;
++        values[right] = u - v;
++        barrier();
++    }
++
++    data[base + lane] = values[lane] * (1.0 / 16.0);
++    data[base + lane + 128u] = values[lane + 128u] * (1.0 / 16.0);
++}
 diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl b/ggml/src/ggml-vulkan/vulkan-shaders/strata_paged_kv.glsl
 new file mode 100644
 index 0000000000000000000000000000000000000000..9d81a210c4bc974a6a176054d526ce362442ca0c
@@ -951,3 +1040,15 @@ index 0000000000000000000000000000000000000000..9d81a210c4bc974a6a176054d526ce36
 +}
 +
 +#endif
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index 5e6eab1d0242e4966131d56d6bde20c4f76bf76f..80905665bfb79518292c36ae924616b660218cce 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -978,6 +978,7 @@ void process_shaders() {
+     string_to_spv("split_k_reduce", "mul_mat_split_k_reduce.comp", {});
+     string_to_spv("stream_k_fixup", "mul_mat_stream_k_fixup.comp", {});
+     string_to_spv("fa_split_k_reduce", "flash_attn_split_k_reduce.comp", {});
++    string_to_spv("strata_fwht256", "strata_fwht256.comp", {});
+ 
+     string_to_spv("fa_mask_opt", "flash_attn_mask_opt.comp", {});
+ 
