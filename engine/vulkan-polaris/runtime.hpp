@@ -24,6 +24,24 @@ bool memory_info(ggml_backend_dev_t device,
 
 void synchronize(ggml_backend_t backend);
 
+struct PagedAttentionInputs {
+    ggml_tensor* query;
+    ggml_tensor* key;
+    ggml_tensor* value;
+    ggml_tensor* mask;
+    ggml_tensor* selected_ids;
+    ggml_tensor* page_table;
+    ggml_tensor* steps;
+    ggml_tensor* key_scale = nullptr;
+    ggml_tensor* value_scale = nullptr;
+};
+
+// Adds an Attention node over caller-owned graph tensors.
+ggml_tensor* paged_attention(ggml_context* context,
+                             const PagedAttentionInputs& inputs,
+                             float scale);
+
+
 // Owns one completion event. Backend, graph and its tensors must outlive
 // an outstanding submission. Use from the backend's owning thread.
 class AsyncGraph {

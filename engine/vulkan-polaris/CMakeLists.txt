@@ -79,6 +79,9 @@ add_library(strata_vulkan_runtime STATIC
 
 target_link_libraries(strata_vulkan_runtime PUBLIC ggml)
 
+target_include_directories(strata_vulkan_runtime PRIVATE
+    "${STRATA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan")
+
 target_include_directories(strata_vulkan_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${STRATA_ENGINE_ROOT}/include")
@@ -325,11 +328,6 @@ set_tests_properties(
 
 add_executable(strata-vulkan-paged-kv-smoke
     paged_kv_smoke.cpp)
-
-target_include_directories(
-    strata-vulkan-paged-kv-smoke PRIVATE
-    "${STRATA_LLAMA_CPP_DIR}/ggml/src/ggml-vulkan")
-
 
 target_link_libraries(
     strata-vulkan-paged-kv-smoke PRIVATE

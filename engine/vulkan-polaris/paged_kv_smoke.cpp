@@ -1,5 +1,4 @@
 #include "runtime.hpp"
-#include "strata_paged_kv.hpp"
 #include "ggml.h"
 #include "ggml-alloc.h"
 
@@ -104,14 +103,9 @@ int main(int argc, char** argv) {
         auto* k_scale = quantized_k ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
         auto* v_scale = int8 ? ggml_new_tensor_2d(ctx, GGML_TYPE_F16, D / 64, ROWS) : nullptr;
 
-        auto* out = ggml_flash_attn_ext_rows(
-            ctx, q, k, v, mask, ids,
-            1.0f / std::sqrt(float(D)), 0.0f, 0.0f);
-
-        strata_paged_kv::attach(
-            out, page_table, qsa_step, k_scale, v_scale);
-
-        ggml_prec_set_acc(out, GGML_PREC_F32);
+        auto* out = paged_attention(
+            ctx, {q, k, v, mask, ids, page_table, qsa_step, k_scale, v_scale},
+            1.0f / std::sqrt(float(D)));
 
         auto* graph = ggml_new_graph(ctx);
         ggml_build_forward_expand(graph, out);

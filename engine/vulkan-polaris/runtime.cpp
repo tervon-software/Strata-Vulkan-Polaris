@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "strata_paged_kv.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -96,6 +97,18 @@ bool memory_info(ggml_backend_dev_t device,
 void synchronize(ggml_backend_t backend) {
     if (backend)
         ggml_backend_synchronize(backend);
+}
+
+ggml_tensor* paged_attention(ggml_context* context,
+                             const PagedAttentionInputs& inputs,
+                             float scale) {
+    auto* out = ggml_flash_attn_ext_rows(
+        context, inputs.query, inputs.key, inputs.value, inputs.mask,
+        inputs.selected_ids, scale, 0.0f, 0.0f);
+    strata_paged_kv::attach(
+        out, inputs.page_table, inputs.steps, inputs.key_scale, inputs.value_scale);
+    ggml_prec_set_acc(out, GGML_PREC_F32);
+    return out;
 }
 
 AsyncGraph::AsyncGraph(ggml_backend_t backend)

@@ -1514,3 +1514,15 @@ VULKAN_ASYNC_ATTENTION_RUNTIME=PASS
 
 Validation covers the isolated Vulkan runtime. Native engine graph
 integration and full-model inference remain pending.
+
+## Shared Paged Attention graph node — 2026-12-10
+
+Branch: work/vulkan-polaris.
+Parent Strata commit: 62474d86dc6e352aaaa62e23d8bfa68de5f8b8c3.
+
+The Vulkan runtime constructs the Paged Attention node from caller-owned
+graph tensors. Prompt and Decode use the same path for FP16, INT8 block-64,
+and K8V4. The donor patch is unchanged.
+
+RX 570, RADV POLARIS10: full regression 36/36 PASS in 37.73 s.
+Native engine graph integration and full-model inference remain pending.
