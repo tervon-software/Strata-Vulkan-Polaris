@@ -1554,3 +1554,20 @@ the CPU oracle with synthetic FP16 weights and FP16, INT8 block-64, or
 K8V4 KV storage. Tests cover invalid-step isolation and recovery.
 
 Real model weights and end-to-end inference remain pending.
+
+## QSA output projection with real Qwen weights — 2026-12-10
+
+RX 570, RADV POLARIS10: verified the Attention, gate and projection graph
+against a CPU oracle using blk.3.attn_output.weight from the Qwen3.8
+Flash Next GSQ-RCO Q2_0 pack. The test reads only the 6144 x 2560 Q4_K
+tensor (8847360 bytes) from the first GGUF shard.
+
+- FP16 KV: 61440 values, maximum absolute error 3.34978e-05.
+- INT8 block-64 KV: 61440 values, maximum absolute error 1.508e-05.
+- K8V4 KV: 61440 values, maximum absolute error 8.52346e-06.
+- Invalid-step isolation, recovery, and asynchronous completion: PASS.
+
+REAL_MODEL_PROJECTION=PASS
+
+The Attention inputs are controlled test tensors. Full-model inference
+remains pending.

@@ -1,9 +1,11 @@
 #include "runtime.hpp"
 #include "ggml.h"
 #include "ggml-alloc.h"
+#include "gguf.h"
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <cstdint>
 #include <iostream>
 #include <numeric>
@@ -40,6 +42,7 @@ int main(int argc, char** argv) {
         bool prompt = false;
         bool gated = false;
         bool projected = false;
+        const char* model_path = nullptr;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg(argv[i]);
             if (arg == "--int8" && !int8 && !hybrid) int8 = true;
@@ -47,11 +50,13 @@ int main(int argc, char** argv) {
             else if (arg == "--prompt" && !prompt) prompt = true;
             else if (arg == "--gate" && !gated) gated = true;
             else if (arg == "--project" && !projected) projected = true;
-            else throw std::runtime_error("Usage: paged_kv_smoke [--int8|--k8v4] [--prompt [--gate [--project]]]");
+            else if (arg == "--model-gguf" && !model_path && i + 1 < argc) model_path = argv[++i];
+            else throw std::runtime_error("Usage: paged_kv_smoke [--int8|--k8v4] [--prompt [--gate [--project [--model-gguf FILE]]]]");
         }
         const bool quantized_k = int8 || hybrid;
         require(!gated || prompt, "--gate requires --prompt");
         require(!projected || gated, "--project requires --gate");
+        require(!model_path || projected, "--model-gguf requires --project");
         const int slices = prompt ? 8 : 1;
         constexpr int D = 256;
         constexpr int H = 24;
@@ -61,7 +66,25 @@ int main(int argc, char** argv) {
         constexpr int PAGES = CELLS / P;
         constexpr int ROWS = CELLS * HK;
         constexpr int WIDTH = 2051;
-        constexpr int OUTPUT = 96;
+        constexpr const char* model_tensor = "blk.3.attn_output.weight";
+        int output_channels = 96;
+        size_t model_offset = 0;
+        size_t model_bytes = 0;
+        if (model_path) {
+            const gguf_init_params gguf_params{true, nullptr};
+            std::unique_ptr<gguf_context, decltype(&gguf_free)>
+                metadata(gguf_init_from_file(model_path, gguf_params), gguf_free);
+            require(bool(metadata), "Failed to read model GGUF metadata");
+            const int64_t index = gguf_find_tensor(metadata.get(), model_tensor);
+            require(index >= 0, "GGUF does not contain blk.3.attn_output.weight");
+            const int64_t* shape = gguf_get_tensor_ne(metadata.get(), index);
+            require(gguf_get_tensor_type(metadata.get(), index) == GGML_TYPE_Q4_K &&
+                    shape[0] == H * D && shape[1] == 2560 && shape[2] == 1 && shape[3] == 1,
+                    "Expected the Qwen Q4_K output matrix with shape 6144x2560");
+            output_channels = int(shape[1]);
+            model_offset = gguf_get_data_offset(metadata.get()) + gguf_get_tensor_offset(metadata.get(), index);
+            model_bytes = gguf_get_tensor_size(metadata.get(), index);
+        }
 
         auto dev = find_polaris();
         require(dev != nullptr, "Polaris not found");
@@ -123,7 +146,9 @@ int main(int argc, char** argv) {
 
         ggml_tensor* weights = nullptr;
         if (projected) {
-            weights = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, H * D, OUTPUT);
+            weights = ggml_new_tensor_2d(
+                ctx, model_path ? GGML_TYPE_Q4_K : GGML_TYPE_F16, H * D, output_channels);
+            if (model_path) out = ggml_cast(ctx, out, GGML_TYPE_F32);
             out = qsa_output_projection(ctx, out, weights);
         }
 
@@ -313,24 +338,45 @@ int main(int argc, char** argv) {
             }
 
             if (projected) {
-                std::vector<ggml_fp16_t> matrix(size_t(OUTPUT) * H * D);
-                for (auto& value : matrix) value = ggml_fp32_to_fp16(random(rng) / 32.0f);
-                upload(weights, matrix);
-                std::vector<float> projected_reference(size_t(slices) * OUTPUT);
-                for (int token = 0; token < slices; ++token) {
-                    for (int row = 0; row < OUTPUT; ++row) {
+                std::vector<ggml_fp16_t> matrix;
+                std::vector<uint8_t> quantized;
+                if (model_path) {
+                    require(model_bytes == ggml_nbytes(weights), "GGUF matrix byte count mismatch");
+                    quantized.resize(model_bytes);
+                    std::ifstream file(model_path, std::ios::binary);
+                    file.seekg(std::streamoff(model_offset));
+                    require(bool(file.read(reinterpret_cast<char*>(quantized.data()), std::streamsize(model_bytes))),
+                            "Failed to read Q4_K weight payload");
+                    upload(weights, quantized);
+                } else {
+                    matrix.resize(size_t(output_channels) * H * D);
+                    for (auto& value : matrix) value = ggml_fp32_to_fp16(random(rng) / 32.0f);
+                    upload(weights, matrix);
+                }
+                std::vector<float> projected_reference(size_t(slices) * output_channels);
+                std::vector<float> row_weights(H * D);
+                const auto* traits = ggml_get_type_traits(weights->type);
+                for (int row = 0; row < output_channels; ++row) {
+                    if (model_path) {
+                        traits->to_float(quantized.data() + size_t(row) * weights->nb[1],
+                                         row_weights.data(), H * D);
+                    } else {
+                        std::transform(matrix.begin() + size_t(row) * H * D,
+                                       matrix.begin() + size_t(row + 1) * H * D,
+                                       row_weights.begin(), ggml_fp16_to_fp32);
+                    }
+                    for (int token = 0; token < slices; ++token) {
                         double sum = 0;
                         for (int col = 0; col < H * D; ++col) {
-                            sum += double(reference[size_t(token) * H * D + col]) *
-                                   ggml_fp16_to_fp32(matrix[size_t(row) * H * D + col]);
+                            sum += double(reference[size_t(token) * H * D + col]) * row_weights[col];
                         }
-                        projected_reference[size_t(token) * OUTPUT + row] = float(sum);
+                        projected_reference[size_t(token) * output_channels + row] = float(sum);
                     }
                 }
                 reference = std::move(projected_reference);
                 result.resize(reference.size());
             }
-            const size_t channels = projected ? OUTPUT : H * D;
+            const size_t channels = projected ? output_channels : H * D;
 
             upload(page_table, pages);
             upload(ids, ids_by_slice);
@@ -380,6 +426,12 @@ int main(int argc, char** argv) {
                       << "PROMPT_ASYNC_COMPLETION=PASS\n";
             if (gated) std::cout << "PROMPT_GPU_OUTPUT_GATE=PASS\n";
             if (projected) std::cout << "PROMPT_GPU_OUTPUT_PROJECTION=PASS\n";
+            if (model_path) {
+                std::cout << "MODEL_TENSOR=" << model_tensor << '\n'
+                          << "MODEL_WEIGHT_TYPE=Q4_K\n"
+                          << "MODEL_WEIGHT_BYTES=" << model_bytes << '\n'
+                          << "REAL_MODEL_PROJECTION=PASS\n";
+            }
             return 0;
         }
 
