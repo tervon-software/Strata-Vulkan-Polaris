@@ -106,7 +106,13 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl 
     if (!Array.isArray(saved)) fail('The model connections file is invalid.');
     connections = saved; makePrivate(file);
   }
-  function list() { return { catalog: PROVIDER_CATALOG, connections: connections.map(publicConnection) }; }
+  let localPolaris = null;
+  const availableConnections = () => localPolaris ? [...connections, localPolaris] : connections;
+  function setLocalPolaris(connection) {
+    localPolaris = { ...draft({ ...connection, kind: 'custom', protocol: 'openai-chat' }), id: 'local-polaris' };
+    changed(list());
+  }
+  function list() { return { catalog: PROVIDER_CATALOG, connections: availableConnections().map(publicConnection) }; }
   function persist(next) {
     const temp = `${file}.${randomUUID()}.tmp`;
     writeFileSync(temp, JSON.stringify(next, null, 2), { mode: 0o600 });
@@ -147,7 +153,7 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl 
   }
   function remove(id) { return persist(connections.filter(c => c.id !== id)); }
   function resolve(selection) {
-    const connection = connections.find(c => c.id === selection?.connectionId);
+    const connection = availableConnections().find(c => c.id === selection?.connectionId);
     const model = connection?.models.find(m => m.id === selection?.modelId);
     if (!connection || !model) fail('This API model is no longer available. Choose another model in the chat picker.');
     return { connection, model };
@@ -291,6 +297,6 @@ export function createModelProviders({ directory, changed = () => {}, fetchImpl 
     onFrame({ type: 'done', ...result }); return result;
   }
   /** Connections WITH their keys, for the host's own agent bridge only; never serialised to a client. */
-  function withSecrets() { return connections.map(c => ({ ...c, models: c.models.map(m => ({ ...m })) })); }
-  return { list, save, remove, discover, resolve, stream, withSecrets };
+  function withSecrets() { return availableConnections().map(c => ({ ...c, models: c.models.map(m => ({ ...m })) })); }
+  return { list, save, remove, discover, resolve, stream, withSecrets, setLocalPolaris };
 }

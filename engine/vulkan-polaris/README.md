@@ -1635,3 +1635,30 @@ attestation, and one-token generation with Qwen3.8 Flash Next Q2_0.
 POLARIS_CONTROL_GENERATION=PASS
 
 Desktop profile selection and AppImage packaging remain pending.
+
+## Desktop Vulkan Polaris pilot
+
+Run the desktop host with the Polaris-capable Strata Control component.
+Configure these environment variables with absolute paths:
+
+- `STRATA_POLARIS_SERVER`: patched donor `llama-server` with its build libraries.
+- `STRATA_POLARIS_PROBE`: `strata-vulkan-probe`.
+- `STRATA_POLARIS_MODEL`: local GGUF, or its first shard with the other
+  shards beside it.
+
+On Linux the first-run screen offers Vulkan Polaris after the probe
+confirms the device. Selecting it starts the verified Control path and
+makes Vulkan Polaris available in the chat model picker for that app
+session. The app owns the process and stops it on exit. The local model
+connection and its API key are held in memory.
+
+Desktop validation requires opening the first-run screen on Polaris,
+selecting Vulkan Polaris, and receiving generated text in the app chat.
+AppImage packaging and launch validation follow this hardware check.
+
+Hardware validation on AMD Radeon RX 570 (RADV Polaris): the first-run
+screen offered Vulkan Polaris, Strata Control started the split Qwen3.8
+Flash Next Q2_0 GGUF, and the Strata browser chat generated
+"The capital of France is Paris."
+
+POLARIS_DESKTOP_CHAT=PASS

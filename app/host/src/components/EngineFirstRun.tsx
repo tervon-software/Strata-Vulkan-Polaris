@@ -14,7 +14,7 @@ import { navigate } from '../lib/router';
 
 /** What the host says about this PC's engine (GET /api/engine/first-run). */
 export interface FirstRunInfo {
-    status: 'offer' | 'none' | 'offline' | 'error' | 'installed' | 'wrong-make' | 'unavailable';
+    status: 'offer' | 'none' | 'offline' | 'error' | 'installed' | 'wrong-make' | 'unavailable' | 'polaris';
     gpus: { name: string; vramGb: number | null }[];
     driver?: string | null;
     offer?: { version: string; bytes: number; variant: string; backend: string | null };
@@ -112,6 +112,19 @@ export function EngineFirstRun({ onDone }: { onDone: () => void }) {
         return () => clearInterval(timer);
     }, []);
 
+    async function startPolaris() {
+        setBusy(true);
+        setProblem('');
+        try {
+            await api.post('/api/engine/polaris', {});
+            onDone();
+        } catch (e) {
+            setProblem(e instanceof Error ? e.message : String(e));
+        } finally {
+            setBusy(false);
+        }
+    }
+
     async function start() {
         setBusy(true);
         setProblem('');
@@ -191,7 +204,11 @@ export function EngineFirstRun({ onDone }: { onDone: () => void }) {
             : <p>{tr("Strata did not recognise a supported graphics card.")}</p>;
         let main, actions;
         const withoutEngine = <button type="button" className="onboard-continue-anyway" onClick={onDone}>{tr("Continue without an engine")}</button>;
-        if (info.status === 'offer' && info.offer) {
+        if (info.status === 'polaris') {
+            main = <>{card ? found : null}<p>Vulkan Polaris</p>{busy ? <p role="status">{tr("Starting…")}</p> : null}</>;
+            actions = <><Btn variant="primary" disabled={busy} onClick={() => void startPolaris()}>Vulkan Polaris</Btn>{withoutEngine}</>;
+        }
+        else if (info.status === 'offer' && info.offer) {
             main = <>{found}<p>{tr("To run models on it, Strata needs one download:")}<br/><strong>{tr("The engine for this card")}: {mb(info.offer.bytes + (info.control?.bytes ?? 0))} MB{info.control ? tr(WITH_CONTROL) : null}</strong></p>
                 {info.freeBytes !== undefined && info.freeBytes < info.offer.bytes * 2.5 ? <p className="small inline-error">{tr("The engine needs about {0} GB of free space on this drive and only {1} GB is free. Free some space, then continue.", [Math.ceil(info.offer.bytes * 2.5 / 1e9), (info.freeBytes / 1e9).toFixed(1)])}</p> : null}
                 <p className="small muted">{tr("It comes from Strata’s own update server and is checked before it is used. Your models and chats are never touched by it.")}</p></>;

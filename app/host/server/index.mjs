@@ -102,6 +102,7 @@ import { nativeModelEntries } from './native-models.mjs';
 import { proxyCompletion } from './inference.mjs';
 import { apiPath } from './api-paths.mjs';
 import { findFreePort, listenProblem } from './ports.mjs';
+import { polarisFirstRun } from './polaris-first-run.mjs';
 import { validateChatImages } from './chat-images.mjs';
 import { createTimeSkip, measureFolder, timeskipRevisionMessage, imageTypeOf, forgetTrial } from './timeskip.mjs';
 
@@ -155,6 +156,7 @@ const imageModels = createImageModels({ dataDir: store.DATA_DIR, modelsDir: () =
 /* The installed app ships Strata Control (python + strata_control) next to the host; a source checkout has none and keeps its older paths. */
 const CONTROL = findControl();
 const control = createControl({ control: CONTROL, log: line => console.log(line) });
+const polaris = polarisFirstRun({ control: CONTROL && control, registerModel: modelProviders.setLocalPolaris });
 // Files a run as administrator made in Strata's own folders (owner Administrators) are given back to the user at every start; best effort, never blocks.
 if (control && process.platform === 'win32' && !process.env.STRATA_NO_REPAIR_ACCESS) void control.repairAccess().catch(() => {});
 /* Which window shows the page (the app window or, when that cannot run, a browser tab) and what only the app window can do: app-ui.mjs. */
@@ -1782,9 +1784,25 @@ async function api(req, res, path, method, url) {
   }
 
   if (path === '/api/setup' && method === 'GET') return json(res, 200, setupState());
+  if (path === '/api/engine/polaris' && method === 'POST') {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) {
+      return error(res, 403, 'Open the local Strata app to use Vulkan Polaris.');
+    }
+    if (!polaris.available) return error(res, 404, 'Vulkan Polaris is not configured.');
+    try {
+      await polaris.start();
+      return json(res, 200, { ok: true });
+    } catch (err) {
+      return error(res, 503, err.message);
+    }
+  }
   if (path === '/api/engine/first-run' && method === 'GET') {
     if (!control?.updateCheck) return json(res, 200, { status: 'unavailable', gpus: [] });
-    const info = await engineFirstRun({ control, gpus: hardware.cachedHardware()?.gpus ?? [] });
+    const gpus = hardware.cachedHardware()?.gpus ?? [];
+    if (await polaris.detected()) {
+      return json(res, 200, { status: 'polaris', gpus: gpus.map(({ name, vramGb }) => ({ name, vramGb })) });
+    }
+    const info = await engineFirstRun({ control, gpus });
     try { let at = componentsDirectory(); while (at && !existsSync(at) && dirname(at) !== at) at = dirname(at); const f = statfsSync(at); info.freeBytes = Number(f.bavail) * Number(f.bsize); } catch { /* unknown: no warning */ }
     return json(res, 200, info);
   }
@@ -3115,7 +3133,7 @@ const shutdown = async () => {
   // #6661: drain any in-flight or queued chat saves to disk before tearing down sockets and exiting.
   await drainChatStore(chatStore, { inFlight: inFlightChatSaves, timeoutMs: CHAT_DRAIN_MS });
   server.closeAllConnections?.();
-  await Promise.allSettled([localShare.stop(),cloudflare.stop(),native.close(),agent.close(),visualBrowser.close()]);
+  await Promise.allSettled([localShare.stop(),cloudflare.stop(),native.close(),agent.close(),visualBrowser.close(),polaris.stop()]);
   cognitiveMemoryStore.close();
   workspaceIndexManager.close();
   await drainChatStore(chatStore, { timeoutMs: 1000 });
