@@ -1608,3 +1608,19 @@ Full regression: 43/43 PASS in 42.31 s.
 
 The layer test still supplies causal KV selections. End-to-end use
 of this paged cache in the qwen4exp model graph remains pending.
+
+## qwen4exp end-to-end inference with Paged QSA — 2026-12-11
+
+AMD Radeon RX 570, RADV POLARIS10: the pinned Vulkan donor generated
+"The capital of France is Paris." from the two Qwen3.8 Flash Next
+GSQ-RCO Q2_0 shards. Four of 49 layers were offloaded.
+
+With STRATA_POLARIS_PAGED_QSA=1, the qwen4exp graph derives compact KV
+rows from the indexer's visibility mask and uses the FP16 paged cache.
+Vulkan dispatch markers confirmed prompt (five slices) and decode (one
+slice). The tested mode is one dialogue, FP16 KV, no context shift, and
+a 512-token context. AppImage launcher integration remains pending.
+
+PAGED_QSA_END_TO_END=PASS
+
+Full regression: 100% tests passed, 0 tests failed out of 43

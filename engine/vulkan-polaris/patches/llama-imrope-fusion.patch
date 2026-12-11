@@ -69,7 +69,7 @@ index 4887152cfab47bb81773709b41e9fbd62a33edc2..911429e0d94271c44c76a003deaf47f3
      std::map<vk_xe_fa_pipeline_state, vk_pipeline> pipeline_xe_fa_prefill;
      vk_pipeline pipeline_count_experts;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc00545bcf 100644
+index c5cf921c14b78ae71c2846d16719de1cbfa26551..6a136c56010d5e10239f666af3b11a1391995b7b 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -1,3 +1,4 @@
@@ -141,7 +141,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      ggml_vk_create_pipeline(device, device->pipeline_flash_attn_split_k_reduce, "fa_split_k_reduce", fa_split_k_reduce_len, fa_split_k_reduce_data, "main", 3, sizeof(vk_op_flash_attn_split_k_reduce_push_constants), {1, device->subgroup_size, 1}, {device->subgroup_size, 8}, 1, true);
  
  #if defined(VK_KHR_cooperative_matrix) && defined(GGML_VULKAN_COOPMAT_GLSLC_SUPPORT)
-@@ -9507,7 +9522,15 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9507,7 +9522,20 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const uint32_t nem2 = mask ? mask->ne[2] : 0;
      const uint32_t nem3 = mask ? mask->ne[3] : 0;
  
@@ -153,12 +153,17 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
 +
 +    GGML_ASSERT(strata_paged_kv::valid(dst));
 +
++    if (strata_paged && std::getenv("STRATA_POLARIS_PAGED_QSA")) {
++        std::fprintf(stderr, "STRATA_PAGED_QSA_VULKAN slices=%lld\n",
++                     static_cast<long long>(dst->src[0]->ne[3]));
++    }
++
 +    const bool bias_indexed =
 +        ggml_flash_attn_ext_bias_is_indexed(dst);
      const ggml_tensor * bias      = bias_indexed ? dst->src[6] : nullptr;
      const ggml_tensor * bias_idxs = bias_indexed ? dst->src[7] : nullptr;
      const uint32_t bias_bins = bias_indexed ? (uint32_t)bias->ne[0] : 0;
-@@ -9546,7 +9569,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9546,7 +9574,8 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      uint32_t workgroups_y = (uint32_t)neq2;
      uint32_t workgroups_z = (uint32_t)neq3;
  
@@ -168,7 +173,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
  
      // dequant K/V once into an f16 scratch, reordered KV layout so FA can read without a stride
      auto is_dense_kv_cache = [](const ggml_tensor * t) {
-@@ -9603,7 +9627,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9603,7 +9632,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const uint32_t cm2_min_reuse = KV >= 8192 ? 4096 : 8192;
      // Query reuse must cover the conversion and synchronization cost.
      const bool cm2_dequant_kv = KV >= 4096 && neq1 >= cm2_min_queries && (uint64_t) neq1 * qk_ratio >= cm2_min_reuse;
@@ -177,7 +182,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
                                  is_dense_kv_cache(k) && is_dense_kv_cache(v) &&
                                  k_nel <= UINT32_MAX && v_nel <= UINT32_MAX &&
                                  k_sz <= ctx->device->properties.limits.maxStorageBufferRange &&
-@@ -9619,11 +9643,19 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9619,11 +9648,19 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      const bool compact_kv = kv_rows && use_dequant_kv;
      // RDNA4 direct flip is slower on the head-major scratch
      const bool compact_cell_major = compact_kv && kv_raw_strided && ctx->device->architecture == vk_device_architecture::AMD_RDNA4;
@@ -200,7 +205,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      const uint32_t max_gqa = std::min(tuning_params.block_rows, 32u);
      const bool is_intel = ctx->device->vendor_id == VK_VENDOR_ID_INTEL;
  
-@@ -9638,7 +9670,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9638,7 +9675,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
      if (N <= 8 && gqa_group > 1 &&
          qk_ratio * nek2 == neq2 && nek2 == nev2 && nem2 <= 1) {
@@ -209,7 +214,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
          // Retuning can shrink the tile to fit in shared memory.
          if (gqa_group <= tuning_params.block_rows) {
              gqa_ratio = gqa_group;
-@@ -9648,7 +9680,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9648,7 +9685,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      }
  
      if (gqa_ratio == 1) {
@@ -218,7 +223,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      }
  
      float scale         = 1.0f;
-@@ -9696,7 +9728,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9696,7 +9733,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
          bool fold_pays = true;
          if (tuning_params.path == FA_SCALAR) {
              // the scalar tile size depends on the row count, so size it for all folded rows
@@ -227,7 +232,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
              // scalar: fold if the unfolded dispatch gets no split_k (more tokens than rows), or if the fold adds no padded rows and each KV split keeps at least 16 blocks
              const uint32_t fold_tok = std::max(1u, fold_params.block_rows / gqa_ratio);
              const uint32_t fold_wgs = CEIL_DIV(neq1, fold_tok) * workgroups_y * workgroups_z;
-@@ -9768,7 +9800,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9768,7 +9805,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
              (((uintptr_t)k->data | (uintptr_t)v->data | nbk2_eff | nbk3_eff | nbv2_eff | nbv3_eff) % 16) == 0;
          const bool flip_strides_aligned = (q_stride_eff | k_stride | v_stride) % 8 == 0 && (nbq2 | nbq3) % 16 == 0;
          if (!flip_strides_aligned || use_sparse || (use_kv_rows && tuning_params.flip_direct) || gqa_ratio != 1 || !kv_16b) {
@@ -236,7 +241,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
              alignment = tuning_params.block_cols;
              aligned = fa_aligned(tuning_params);
          }
-@@ -9780,11 +9812,21 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9780,11 +9817,21 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      }
  
      // Only use mask opt when the mask is fairly large. This hasn't been tuned extensively.
@@ -259,7 +264,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      // GQA rows share one index row, the per-element bias is cheaper there
      if (bias_bins && gqa_ratio == 1 && !use_kv_rows && tuning_params.path == FA_COOPMAT2 &&
          ggml_vk_flash_attn_cm2_bias_stage_shmem_support(ctx->device, tuning_params, f32acc)) {
-@@ -9793,7 +9835,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -9793,7 +9840,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
      vk_pipeline pipeline = nullptr;
  
@@ -268,7 +273,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      bool xe_fa_use_2phases = false;
      std::pair<vk_pipeline, vk_pipeline> xe_fa_pipeline_dual_phases = { nullptr , nullptr };
      vk_pipeline xe_fa_pipeline = nullptr;
-@@ -10004,10 +10046,22 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10004,10 +10051,22 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
      vk_subbuffer dst_buf = ggml_vk_tensor_subbuffer(ctx, dst);
      vk_subbuffer mask_buf = mask ? ggml_vk_tensor_subbuffer(ctx, mask) : q_buf;
      vk_subbuffer sinks_buf = sinks ? ggml_vk_tensor_subbuffer(ctx, sinks) : q_buf;
@@ -294,7 +299,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      if (use_sparse) {
          indices_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_y, 0);
      }
-@@ -10207,7 +10261,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10207,7 +10266,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
  
          vk_subbuffer split_k_buf = ggml_vk_subbuffer(ctx, ctx->prealloc_split_k, 0);
          ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
@@ -303,7 +308,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
                                      pc, { dispatch_x, workgroups_y, workgroups_z });
  
          ggml_vk_sync_buffers(ctx, subctx);
-@@ -10222,10 +10276,20 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
+@@ -10222,10 +10281,20 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
              workgroups_x *= pipeline->wg_denoms[0];
          }
          ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
@@ -325,7 +330,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
      if (use_dequant_kv) {
          ctx->prealloc_x_need_sync = true;
      }
-@@ -13049,7 +13113,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+@@ -13049,7 +13118,8 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          tensors[0] = rms->src[0];
          tensors[1] = other_src;
@@ -335,7 +340,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
          tensors[3] = rope->src[1]; // pos
          tensors[4] = rope->src[2]; // ff
          tensors[5] = cgraph->nodes[node_idx + ctx->num_additional_fused_ops]; // dst
-@@ -13058,6 +13123,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
+@@ -13058,6 +13128,33 @@ void ggml_vk_rms_norm(ggml_backend_vk_context * ctx, vk_context& subctx, const s
  
          vk_op_rms_norm_mul_rope_push_constants pc;
          pc.bin = bin;
@@ -369,7 +374,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
          pc.rope = ggml_vk_make_rope_constants(rope, rope->src[0], tensors[4] != nullptr, false, set_rows_stride);
  
          const auto & pipelines = tensors[5]->type == GGML_TYPE_F16 ? ctx->device->pipeline_rms_norm_mul_rope_f32_f16 : ctx->device->pipeline_rms_norm_mul_rope_f32_f32;
-@@ -14740,6 +14832,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
+@@ -14740,6 +14837,9 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
  
          break;
      case GGML_OP_ROPE:
@@ -379,7 +384,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
          ggml_vk_rope(ctx, compute_ctx, cgraph, node_idx, false);
  
          break;
-@@ -16390,8 +16485,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
+@@ -16390,8 +16490,11 @@ bool ggml_vk_can_fuse_rms_norm_mul_rope(ggml_backend_vk_context * ctx, const str
          return false;
      }
  
@@ -393,7 +398,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
          return false;
      }
  
-@@ -17807,6 +17905,19 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17807,6 +17910,19 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
              }
          case GGML_OP_FLASH_ATTN_EXT:
              {
@@ -413,7 +418,7 @@ index c5cf921c14b78ae71c2846d16719de1cbfa26551..0161f2b7f361ded9f1fd41d22490acdc
                  if (ggml_flash_attn_ext_has_bias(op) && !ggml_flash_attn_ext_bias_is_indexed(op)) {
                      return false;
                  }
-@@ -17876,7 +17987,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
+@@ -17876,7 +17992,11 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
                          return false;
                      }
                  };
@@ -1062,3 +1067,195 @@ index 5e6eab1d0242e4966131d56d6bde20c4f76bf76f..80905665bfb79518292c36ae924616b6
  
      string_to_spv("fa_mask_opt", "flash_attn_mask_opt.comp", {});
  
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index a18beb3cc7d5cd764ce93d1daf891c759210ab25..bbcca2f5287e581dd5e9a3570739786838f8130f 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++
+ #include "llama-graph.h"
+ 
+ #include "llama-impl.h"
+@@ -1309,6 +1311,15 @@ void llm_graph_input_attn_cross::set_input(const llama_ubatch * ubatch) {
+ 
+ void llm_graph_input_mem_hybrid::set_input(const llama_ubatch * ubatch) {
+     mctx->get_attn()->set_input_k_idxs(inp_attn->self_k_idxs, ubatch);
++    const char * paged_qsa = std::getenv("STRATA_POLARIS_PAGED_QSA");
++    if (paged_qsa && paged_qsa[0] == '1' && paged_qsa[1] == '\0') {
++        GGML_ASSERT(ubatch->n_seqs == 1 && inp_attn->self_k_idxs->type == GGML_TYPE_I64);
++        const auto * slots = static_cast<const int64_t *>(inp_attn->self_k_idxs->data);
++        for (uint32_t token = 0; token < ubatch->n_tokens; ++token) {
++            GGML_ASSERT(slots[token] == ubatch->pos[token] && "Polaris paged QSA requires unshifted cache slots");
++        }
++    }
++
+     mctx->get_attn()->set_input_v_idxs(inp_attn->self_v_idxs, ubatch);
+ 
+     // kv_rows and the mask stay unallocated if all attention layers have their own (e.g. qwen4exp QSA)
+diff --git a/src/models/models.h b/src/models/models.h
+index ebb1f2113fca9a55446379313558f570990b31b7..efd39507c949b753944e7c5578cb45b212e8915b 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3191,6 +3191,7 @@ struct llama_model_qwen4exp : public llama_model_base {
+                     ggml_tensor * k_cur,
+                     ggml_tensor * v_cur,
+                     ggml_tensor * sel,
++                    ggml_tensor * positions,
+                         int64_t   n_sel,
+                           float   kq_scale,
+                             int   il);
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 215b78acb06ac9b765f4f0fe66787b94bf60905b..a7e184cc7755ac66290099244e7f0bf89e9a31b2 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -2,6 +2,10 @@
+ #include "llama-impl.h"
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
++#include "../../ggml/src/ggml-vulkan/strata_paged_kv.hpp"
++
++#include <cstdlib>
++#include <string_view>
+ 
+ #include <algorithm>
+ #include <cinttypes>
+@@ -959,6 +963,55 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
+     return sel;
+ }
+ 
++// Opt-in layout for fresh, single-stream FP16 contexts on Polaris.
++static bool qwen4exp_polaris_paged(ggml_backend_dev_t device) {
++    const char * mode = std::getenv("STRATA_POLARIS_PAGED_QSA");
++    if (!mode || std::string_view(mode) != "1" || !device) {
++        return false;
++    }
++    const auto reg = ggml_backend_dev_backend_reg(device);
++    const char * name = ggml_backend_dev_description(device);
++    if (!reg || std::string_view(ggml_backend_reg_name(reg)) != "Vulkan" || !name) {
++        return false;
++    }
++    const std::string_view description(name);
++    return description.find("POLARIS10") != std::string_view::npos ||
++           description.find("POLARIS20") != std::string_view::npos ||
++           description.find("ELLESMERE") != std::string_view::npos;
++}
++
++static ggml_tensor * qwen4exp_polaris_pool(ggml_context * ctx, ggml_tensor * cache) {
++    auto * backing = cache->view_src;
++    GGML_ASSERT(cache->type == GGML_TYPE_F16 && cache->view_offs == 0);
++    GGML_ASSERT(backing && ggml_is_contiguous(backing));
++    GGML_ASSERT(backing->ne[0] == 512 && backing->ne[2] == 1 && backing->ne[3] == 1);
++    GGML_ASSERT(backing->ne[1] > 0 && backing->ne[1] % 4 == 0);
++    GGML_ASSERT(backing->ne[1] <= (1 << 23));
++    return ggml_view_2d(ctx, backing, 256, 2 * backing->ne[1],
++                        ggml_row_size(GGML_TYPE_F16, 256), 0);
++}
++
++static ggml_tensor * qwen4exp_polaris_write_rows(
++        ggml_context * ctx, ggml_tensor * positions, int64_t n_q) {
++    GGML_ASSERT(positions->type == GGML_TYPE_I32 && ggml_nelements(positions) >= n_q);
++    // The hybrid graph input verifies that text positions equal cache slots.
++    auto * slots = ggml_view_2d(ctx, positions, 1, n_q, sizeof(int32_t), 0);
++    auto * cell = ggml_cast(ctx, ggml_cont(ctx, slots), GGML_TYPE_F32);
++    auto * page = ggml_floor(ctx, ggml_scale(ctx, cell, 0.25f));
++    auto * first = ggml_add(ctx, ggml_scale(ctx, page, 4.0f), cell);
++    auto * second = ggml_scale_bias(ctx, first, 1.0f, 4.0f);
++    auto * both = ggml_concat(ctx, first, second, 0);
++    return ggml_cast(ctx, ggml_reshape_1d(ctx, both, 2 * n_q), GGML_TYPE_I32);
++}
++
++static ggml_tensor * qwen4exp_polaris_write_pool(
++        ggml_context * ctx, ggml_tensor * pool, ggml_tensor * values, ggml_tensor * rows) {
++    auto * source = ggml_cont_2d(ctx, values, 256, rows->ne[0]);
++    auto * written = ggml_set_rows(ctx, pool, source, rows);
++    const size_t stride = ggml_row_size(GGML_TYPE_F16, 256);
++    return ggml_view_3d(ctx, written, 256, pool->ne[1] - 4, 2, stride, 4 * stride, 0);
++}
++
+ // Dense GQA self-attention over the cells that the QSA mask keeps.
+ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+         llm_graph_input_attn_kv * inp,
+@@ -966,9 +1019,73 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+         ggml_tensor *             k_cur,
+         ggml_tensor *             v_cur,
+         ggml_tensor *             sel,
++        ggml_tensor *             positions,
+         int64_t                   n_sel,
+         float                     kq_scale,
+         int                       il) {
++    auto * layer_device = model.dev_layer(il);
++    if (qwen4exp_polaris_paged(layer_device)) {
++        GGML_ASSERT(cparams.flash_attn && cparams.offload_kqv);
++        GGML_ASSERT(ubatch.n_seqs == 1 && !inp->self_k_rot[il] && !inp->self_v_rot[il]);
++        GGML_ASSERT(!hparams.attn_soft_cap && hparams.f_max_alibi_bias == 0.0f);
++        GGML_ASSERT(q_cur->ne[0] == 256 && q_cur->ne[1] == 24);
++        GGML_ASSERT(k_cur->ne[0] == 256 && k_cur->ne[1] == 2);
++        GGML_ASSERT(v_cur->ne[0] == 256 && v_cur->ne[1] == 2);
++        const int64_t n_q = q_cur->ne[2];
++        GGML_ASSERT(n_q > 0 && sel->ne[1] == n_q && n_sel <= 2051);
++
++        const auto * memory = inp->mctx;
++        auto * key = memory->get_k(ctx0, il);
++        auto * value = memory->get_v(ctx0, il);
++        GGML_ASSERT(key->ne[3] == 1 && value->ne[3] == 1);
++        auto * k_pool = qwen4exp_polaris_pool(ctx0, key);
++        auto * v_pool = qwen4exp_polaris_pool(ctx0, value);
++        GGML_ASSERT(k_pool->ne[1] == v_pool->ne[1]);
++        const int64_t logical_cells = sel->ne[0];
++        GGML_ASSERT(logical_cells > 0 && logical_cells <= k_pool->ne[1] / 2);
++        const int64_t width = std::min<int64_t>(logical_cells, 2051);
++
++        // Recover compact rows from the exact visibility mask produced by
++        // the indexer. Keep the gathered mask to exclude padded -inf slots.
++        auto * scores = ggml_cast(ctx0, sel, GGML_TYPE_F32);
++        auto * ids = ggml_top_k(ctx0, scores, width);
++        auto * mask_rows = ggml_reshape_3d(ctx0, scores, 1, logical_cells, n_q);
++        auto * selected = ggml_get_rows(ctx0, mask_rows, ids);
++        auto * mask = ggml_cast(ctx0, ggml_reshape_4d(ctx0, selected, width, 1, 1, n_q), GGML_TYPE_F16);
++
++        auto * pages = ggml_cast(ctx0, ggml_arange(ctx0, 0, float(k_pool->ne[1] / 8), 1),
++                                 GGML_TYPE_I32);
++        const auto step_field = [&](float x) {
++            return ggml_fill(ctx0, ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, 1, n_q), x);
++        };
++        auto * step01 = ggml_concat(ctx0, step_field(float(logical_cells - 1)),
++                                   step_field(float(logical_cells)), 0);
++        auto * step23 = ggml_concat(ctx0, step_field(float(logical_cells / 4)),
++                                   step_field(float(width)), 0);
++        auto * steps = ggml_cast(ctx0, ggml_concat(ctx0, step01, step23, 0), GGML_TYPE_I32);
++        auto * rows = qwen4exp_polaris_write_rows(ctx0, positions, n_q);
++        auto * k = qwen4exp_polaris_write_pool(ctx0, k_pool, k_cur, rows);
++        auto * v = qwen4exp_polaris_write_pool(ctx0, v_pool, v_cur, rows);
++        auto * q = ggml_reshape_4d(ctx0, ggml_cont(ctx0, q_cur), 256, 1, 24, n_q);
++
++        auto * result = ggml_flash_attn_ext_rows(ctx0, q, k, v, mask, ids, kq_scale, 0.0f, 0.0f);
++        strata_paged_kv::attach(result, pages, steps);
++        ggml_prec_set_acc(result, GGML_PREC_F32);
++        ggml_backend_t layer_backend = nullptr;
++        for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
++            const auto candidate = ggml_backend_sched_get_backend(sched, i);
++            if (ggml_backend_get_device(candidate) == layer_device) {
++                layer_backend = candidate;
++                break;
++            }
++        }
++        GGML_ASSERT(layer_backend);
++        ggml_backend_sched_set_tensor_backend(sched, result, layer_backend);
++        cb(result, "strata_polaris_paged_qsa", il);
++        ggml_build_forward_expand(gf, result);
++        return ggml_reshape_2d(ctx0, result, 256 * 24, n_q);
++    }
++
+     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
+     // has already scored with its own query in build_qsa_sel, so the selection is unaffected.
+     if (inp->self_k_rot[il]) {
+@@ -1076,7 +1193,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+ 
+     if (sel) {
+-        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_kpool->n_sel, kq_scale, il);
++        cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, sel, inp_pos, inp_kpool->n_sel, kq_scale, il);
+     } else {
+         cur = build_attn(inp,
+                     nullptr, nullptr,
