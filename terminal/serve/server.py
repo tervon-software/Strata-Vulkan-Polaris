@@ -10010,7 +10010,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if _ds:                                             # DeepSeek: this Strata no longer runs it; stop before the engine starts (retired.py)
         print(retired.server_line(_ds), flush=True)
         return 2
-    if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
+    if a.config and a.engine == "strata" and "polaris" not in cfg and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
         cfg = apply_saved_tuning(cfg)
     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
     launch_attestation = None
@@ -10025,6 +10025,23 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         ready_path = ready_file.preflight(a.ready_file) if a.ready_file else None
     except ValueError as e:
         ap.error(str(e))
+    if a.engine == "strata" and "polaris" in cfg:
+        from serve.polaris import serve as serve_polaris
+
+        try:
+            if not isinstance(cfg["polaris"], dict) or a.no_api_key:
+                raise ValueError("Polaris requires a component object and an API key")
+            keys = key_list(api_key_of(a.api_key or cfg.get("api_key", "")))
+            telemetry = key_list(api_key_of(os.environ.get("STRATA_TELEMETRY_KEY")
+                                           or cfg.get("telemetry_read_key", "")))
+            return serve_polaris(
+                cfg["polaris"], model_name=cfg.get("model_name") or "strata-polaris",
+                host=a.host or cfg.get("host") or "127.0.0.1", port=a.port,
+                keys=keys, telemetry_keys=keys + telemetry, attestation=launch_attestation,
+                ready_path=ready_path, notify=notify_lifecycle)
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"[strata-polaris] {error}", file=sys.stderr, flush=True)
+            return 6
     max_queue = a.max_queue if a.max_queue is not None else cfg.get("max_queue")
     if max_queue is not None and (isinstance(max_queue, bool) or not isinstance(max_queue, int)
                                   or not 0 <= max_queue <= 4096):

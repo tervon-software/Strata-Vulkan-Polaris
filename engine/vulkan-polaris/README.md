@@ -1624,3 +1624,14 @@ a 512-token context. AppImage launcher integration remains pending.
 PAGED_QSA_END_TO_END=PASS
 
 Full regression: 100% tests passed, 0 tests failed out of 43
+
+## Polaris generation through Strata Control — 2026-12-11
+
+RX 570, RADV POLARIS10: Strata Control started the loopback Polaris
+server from an explicit profile. The Vulkan probe selected Vulkan0
+without a device override. Control confirmed API identity, launch
+attestation, and one-token generation with Qwen3.8 Flash Next Q2_0.
+
+POLARIS_CONTROL_GENERATION=PASS
+
+Desktop profile selection and AppImage packaging remain pending.
